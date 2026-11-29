@@ -11,6 +11,7 @@ Everything FloofyCrew reads or writes on the user's machine lives under
       enabled.json            {"<id>": true|false}
       pending/<id>/ | <id>.remove   staged installs / removals applied at gateway start (Requirement 7.6)
       pending/self-update/ + pending/self-update.json   a verified Loader app archive from `floofy self-update`, installed when no gateway runs (Requirement 7.7)
+      work/<id>/              a mod's new tree while an install assembles it; renamed into mods/ or pending/ once complete
       config.json             FloofyCrew's own settings (`floofy config`; today `updates.check`)
       spa/<id>/               spa part files of active mods (served by the Loader)
       quarantine/<hostver>/<id>/    yeeted mods + enabled.json with their flags (Requirement 6.2)
@@ -99,6 +100,17 @@ class DataHome:
     def pending_self_update(self) -> Path:
         """``pending/self-update.json``: the staged Loader app update of ``floofy self-update`` (task 10.7)."""
         return self.pending / "self-update.json"
+
+    @property
+    def work(self) -> Path:
+        """``work/``: where :func:`floofy_core.installer.place` assembles a mod's new tree.
+
+        It sits beside ``mods/`` and ``pending/`` on purpose: a complete tree on the
+        same filesystem moves into place with one rename, and a mod's ``.floofy/``
+        runtime state (a hook's config and log; an engine of a gigabyte or more)
+        is renamed across, never copied.
+        """
+        return self.data_home / "work"
 
     @property
     def settings_file(self) -> Path:
@@ -204,6 +216,6 @@ class DataHome:
         return self.profiles / f"{name}.lock.json"
 
     def ensure(self) -> "DataHome":
-        for directory in (self.data_home, self.mods, self.spa, self.pending, self.quarantine, self.deploy, self.cache):
+        for directory in (self.data_home, self.mods, self.spa, self.pending, self.work, self.quarantine, self.deploy, self.cache):
             directory.mkdir(parents=True, exist_ok=True)
         return self
