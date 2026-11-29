@@ -70,6 +70,7 @@ in-process with `actor: app`, and the read-only ones also answer `POST /cli`.
 <host home>/floofy/
   consent.json      the acknowledgement          mods/<id>/           installed mods (+ .floofy/ runtime state: source.json — kind, reference, commit, tier)
   enabled.json      per-mod flags                pending/             staged installs and removals
+  work/<id>/        a tree being assembled by an install, renamed into mods/ or pending/ once complete
   deploy/<payload>.json  deployment manifests    quarantine/<hostver>/  yeeted mods per host version
   cache/            registry index + compat      profiles/            named sets, floofy.lock.json
   registries.json   sources and trust            audit.jsonl          every mutating operation

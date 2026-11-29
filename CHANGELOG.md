@@ -11,6 +11,25 @@ KiroCrew; it never ships a rebuilt host.
 
 ## Unreleased
 
+### Fixed
+
+- **A mod's runtime state moves across an update by rename, not by two copies.**
+  `installer.place` copied `mods/<id>/.floofy/` to a scratch directory, deleted
+  the tree, copied the source in and copied the state back. For a mod that
+  keeps an engine in its state (kirocrew-ide: 1.8 GB) that was minutes of I/O
+  per update, and a process killed between the copies (2026-11-29) left the mod
+  with an empty data dir and no engine. The new tree is now assembled under
+  `work/<id>/` — a new data-home directory beside `mods/` and `pending/`, on the
+  same filesystem — and swapped into `mods/<id>/` by renames (previous tree
+  aside as `<id>.floofy-old`, new tree in, `.floofy/` across, aside deleted
+  last), so `mods/<id>/` is never a half copy, a copy that fails leaves the
+  installed mod untouched, a hook's live unix socket in the state keeps
+  working, and an update interrupted at any point is finished by the next one.
+  A staged install (gateway running, no `--now`) leaves the running mod alone
+  and gives the stage one snapshot of the state's regular files, assembled in
+  `work/` and renamed into `pending/<id>/` complete. `floofy dev` links are
+  replaced without touching the checkout behind them.
+
 ## 1.3.19 — 2026-11-19
 
 ### Supports

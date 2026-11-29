@@ -71,7 +71,7 @@ only read the result.
 | `ctx.config` | per-mod key/value storage: `get`, `set`, `update`, `delete`, `clear`, `items`, `to_dict`, `in`, `[]` — a JSON file under `<data home>/mods/<id>/.floofy/`, never under a payload root |
 | `ctx.events` | the event bus scoped to this mod (`subscribe`, `publish`, `history`) |
 | `ctx.routes` | the mod's own backend routes (below): `add(method, path, handler)`, `remove()`, `list()`, `base_path` |
-| `ctx.data_dir` | the mod's private directory (`<data home>/mods/<id>/.floofy/`) |
+| `ctx.data_dir` | the mod's private directory (`<data home>/mods/<id>/.floofy/`); it survives updates of the mod — carried across by rename on a direct install (open files and a bound unix socket keep working), snapshotted (regular files and directories) into the stage of a staged one |
 | `ctx.state` | a dict of facts the mod publishes; exposed as `exports` in the state API and the manager page |
 | `ctx.unofficial` | always `True` |
 

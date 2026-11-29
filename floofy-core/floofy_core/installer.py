@@ -19,10 +19,11 @@ reused in-process by the manager UI:
   tier and, for a git reference, the extra *unlisted source* line (Requirement 8.8, 8.11);
 * :func:`governance_targets` — the exact paths that need a per-file typed
   confirmation (Requirement 11.4);
-* :func:`place` — copy the validated tree into ``pending/<id>/`` (a gateway is
-  running and ``--now`` was not given: applied at the next gateway start, the
-  ModAssistant pattern) or straight into ``mods/<id>/``, preserving the mod's
-  ``.floofy/`` runtime state across updates, and write the source record;
+* :func:`place` — assemble the validated tree under ``work/<id>/`` and rename it
+  into ``pending/<id>/`` (a gateway is running and ``--now`` was not given:
+  applied at the next gateway start, the ModAssistant pattern) or over
+  ``mods/<id>/``, carrying the mod's ``.floofy/`` runtime state across by rename
+  (a staged install snapshots it instead), and write the source record;
 * :func:`run_handlers` — the seam kind handlers (theme, agent, skill,
   appearance, config, app) run at install/uninstall time; code kinds are the
   Loader's and Patcher's business.
@@ -524,22 +525,30 @@ def validate(root: Path, *, policy: TargetPolicy | None = None) -> ValidationRep
 # --- placing the tree ---------------------------------------------------------------------------
 
 
-def _copy_tree(source: Path, target: Path) -> None:
-    if target.exists() or target.is_symlink():
-        if target.is_symlink():
-            target.unlink()
-        else:
-            shutil.rmtree(target)
-    shutil.copytree(source, target, symlinks=False, ignore=shutil.ignore_patterns("__pycache__", ".git", ".pytest_cache", ".hypothesis"))
+#: The mod's runtime state directory (``mods/<id>/.floofy/``: config, log, source record; a hook's own data).
+RUNTIME_DIR = ".floofy"
+#: Where the previous tree waits during a swap: ``mods/<id>.floofy-old``. The Loader's ``apply_pending``
+#: uses the same name for the same purpose, and every ``mods/`` scan skips it.
+ASIDE_SUFFIX = ".floofy-old"
+_COPY_IGNORE = shutil.ignore_patterns("__pycache__", ".git", ".pytest_cache", ".hypothesis")
+
+
+def _remove(path: Path) -> None:
+    """Delete a directory tree, or a symlink (the link only, never what it points at)."""
+    if path.is_symlink():
+        path.unlink()
+    elif path.exists():
+        shutil.rmtree(path)
 
 
 def _runtime_state_ignore(directory: str, names: list[str]) -> set[str]:
-    """``copytree`` ignore for ``.floofy/``: skip unix sockets, fifos and device nodes.
+    """``copytree`` ignore for a ``.floofy/`` snapshot: skip unix sockets, fifos and device nodes.
 
     A python-hook may keep a live unix socket under its runtime dir (the agent-orchestrator
     bus does); ``copytree`` cannot copy one and would fail the whole update with
     ``[Errno 6] No such device or address``. The hook recreates the socket on activation,
-    so nothing is lost by leaving it behind.
+    so nothing is lost by leaving it behind. Only a *staged* install snapshots; a direct
+    one renames the directory, sockets and all.
     """
     skipped: set[str] = set()
     for name in names:
@@ -552,26 +561,97 @@ def _runtime_state_ignore(directory: str, names: list[str]) -> set[str]:
     return skipped
 
 
+def _build_tree(home: DataHome, mod_id: str, source_root: Path) -> Path:
+    """Copy the mod into ``work/<id>/``: a complete tree beside ``mods/`` and ``pending/``, moved into place by one rename.
+
+    A copy that fails (disk full, an unreadable file) leaves the installed mod exactly as
+    it was. A leftover from an interrupted run is replaced; it never holds runtime state
+    (that only ever moves from the previous tree into the new one, see :func:`_swap_in`).
+    """
+    home.work.mkdir(parents=True, exist_ok=True)
+    fresh = home.work / mod_id
+    _remove(fresh)
+    shutil.copytree(source_root, fresh, symlinks=False, ignore=_COPY_IGNORE)
+    return fresh
+
+
+def _move(source: Path, target: Path) -> None:
+    """Rename ``source`` to ``target``; copy only when the two sit on different filesystems."""
+    try:
+        source.rename(target)
+    except OSError:
+        shutil.move(str(source), str(target))
+
+
+def _carry_state(previous: Path, target: Path) -> bool:
+    """Move ``previous/.floofy`` into ``target/.floofy`` (a rename: no byte is copied); the target's own copy, if any, gives way."""
+    state = previous / RUNTIME_DIR
+    if previous.is_symlink() or not state.is_dir():
+        return False
+    _remove(target / RUNTIME_DIR)
+    _move(state, target / RUNTIME_DIR)
+    return True
+
+
+def _swap_in(fresh: Path, target: Path) -> None:
+    """Replace ``target`` (``mods/<id>/``) with the complete tree at ``fresh``, keeping the runtime state.
+
+    Renames only: the previous tree goes aside (``<id>.floofy-old``), the new one takes
+    its place, the previous tree's ``.floofy/`` moves across, the aside is deleted last.
+    ``mods/<id>/`` is absent for the instant between two renames and never holds a half
+    copy; a running hook keeps its open files throughout.
+
+    An aside left by an interrupted run is finished first: its ``.floofy/`` is the real
+    state (the run died before moving it), so it is carried over before the aside goes.
+    When the run died between the two renames, the aside is the previous tree itself and
+    stands in for it below.
+    """
+    aside = target.with_name(target.name + ASIDE_SUFFIX)
+    if target.exists() or target.is_symlink():
+        if aside.exists() or aside.is_symlink():
+            if not target.is_symlink():
+                _carry_state(aside, target)
+            _remove(aside)
+        if target.is_symlink():
+            target.unlink()  # a `floofy dev` link: the link goes, the checkout behind it is not touched
+        else:
+            target.rename(aside)
+    _move(fresh, target)
+    _carry_state(aside, target)
+    _remove(aside)
+
+
 def place(home: DataHome, source: ResolvedSource, manifest: dict[str, Any], *, stage: bool) -> tuple[Path, str]:
-    """Copy the mod into ``pending/<id>/`` (``stage``) or ``mods/<id>/``; keep ``.floofy/`` runtime state; write the source record."""
+    """Put the mod into ``pending/<id>/`` (``stage``) or ``mods/<id>/``; keep ``.floofy/`` runtime state; write the source record.
+
+    The tree is assembled under ``work/<id>/`` and renamed into place, so neither
+    ``mods/<id>/`` nor ``pending/<id>/`` is ever a half copy. A direct install carries the
+    installed mod's ``.floofy/`` across by rename: nothing is copied, however large the
+    state (an embedded engine, a mod's checkpoints), and a live socket in it keeps working.
+    A staged install leaves the running mod and its state alone and gives the stage a
+    snapshot (regular files and directories) for the seam handlers that run on it now and
+    for the Loader that moves it over ``mods/<id>/`` at the next boot.
+    """
     mod_id = str(manifest["id"])
     home.ensure()
     installed = home.mod_dir(mod_id)
-    runtime_backup: Path | None = None
-    if (installed / ".floofy").is_dir() and not installed.is_symlink():
-        runtime_backup = Path(tempfile.mkdtemp(prefix="floofy-runtime-")) / ".floofy"
-        shutil.copytree(installed / ".floofy", runtime_backup, ignore=_runtime_state_ignore)
-    target = home.pending / mod_id if stage else installed
     remove_marker = home.pending / f"{mod_id}.remove"
     if remove_marker.exists():
         remove_marker.unlink()
-    _copy_tree(source.root, target)
-    if runtime_backup is not None:
-        shutil.rmtree(target / ".floofy", ignore_errors=True)
-        shutil.copytree(runtime_backup, target / ".floofy")
-        shutil.rmtree(runtime_backup.parent, ignore_errors=True)
-    write_source(target, source=source.kind, ref=source.ref, sha256=source.sha256, extra=source.record_extra(manifest))
-    return target, ("staged" if stage else "installed")
+    fresh = _build_tree(home, mod_id, source.root)
+    if stage:
+        target = home.pending / mod_id
+        state = installed / RUNTIME_DIR
+        if state.is_dir() and not installed.is_symlink():
+            _remove(fresh / RUNTIME_DIR)
+            shutil.copytree(state, fresh / RUNTIME_DIR, ignore=_runtime_state_ignore)
+        write_source(fresh, source=source.kind, ref=source.ref, sha256=source.sha256, extra=source.record_extra(manifest))
+        _remove(target)
+        _move(fresh, target)
+        return target, "staged"
+    _swap_in(fresh, installed)
+    write_source(installed, source=source.kind, ref=source.ref, sha256=source.sha256, extra=source.record_extra(manifest))
+    return installed, "installed"
 
 
 def run_handlers(kctx: KindContext, mod_id: str, mod_dir: Path, manifest: dict[str, Any], op: str) -> list[PartOutcome]:

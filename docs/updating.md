@@ -112,6 +112,15 @@ staged into `pending/` and applied at the next gateway start — the manager pag
 says "restart to apply" — unless you pass `--now`, which installs immediately
 and reloads the running Loader.
 
+Either way the mod's `.floofy/` runtime state (its config, log and whatever the
+mod keeps there — an embedded engine, checkpoints) survives the update. The new
+tree is assembled under `work/<id>/` and renamed into place, so `mods/<id>/` is
+never a half copy; a `--now` install moves the state across by rename as well,
+whatever its size, and a hook's live socket in it keeps working. A staged
+install leaves the running mod and its state alone and gives the stage a
+snapshot of the regular files, which the Loader moves over `mods/<id>/` at the
+next boot.
+
 ## Updating FloofyCrew itself
 
 FloofyCrew checks for its own updates **at most once a day**: `floofy doctor`,
