@@ -12,6 +12,8 @@ Everything FloofyCrew reads or writes on the user's machine lives under
       pending/<id>/ | <id>.remove   staged installs / removals applied at gateway start (Requirement 7.6)
       pending/self-update/ + pending/self-update.json   a verified Loader app archive from `floofy self-update`, installed when no gateway runs (Requirement 7.7)
       work/<id>/              a mod's new tree while an install assembles it; renamed into mods/ or pending/ once complete
+      mods/<id>.floofy-old/   the previous tree during a swap (its .floofy/ is the real state until carried across);
+      mods/<id>.husk<N>.floofy-old/   a path the running hook re-created mid-swap, set aside; both deleted when the swap completes, skipped by every listing
       config.json             FloofyCrew's own settings (`floofy config`; today `updates.check`)
       spa/<id>/               spa part files of active mods (served by the Loader)
       quarantine/<hostver>/<id>/    yeeted mods + enabled.json with their flags (Requirement 6.2)

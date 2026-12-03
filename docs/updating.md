@@ -116,10 +116,17 @@ Either way the mod's `.floofy/` runtime state (its config, log and whatever the
 mod keeps there — an embedded engine, checkpoints) survives the update. The new
 tree is assembled under `work/<id>/` and renamed into place, so `mods/<id>/` is
 never a half copy; a `--now` install moves the state across by rename as well,
-whatever its size, and a hook's live socket in it keeps working. A staged
-install leaves the running mod and its state alone and gives the stage a
-snapshot of the regular files, which the Loader moves over `mods/<id>/` at the
-next boot.
+whatever its size, and a hook's live socket in it keeps working. The hook keeps
+running while its tree is swapped, and the Loader re-creates `mods/<id>/.floofy/`
+for it by path on every config read and log line; if that lands in the instant
+a rename finds the path, the bare directory it made is set aside as
+`<id>.husk<N>.floofy-old` and deleted once the swap is done (a log line written
+into it in that instant is dropped — it also went to the gateway log). Should an
+install die mid-swap, the previous tree waits as `<id>.floofy-old` with the real
+state inside, every listing skips it, and the next install of the mod finishes
+the update from it. A staged install leaves the running mod and its state alone
+and gives the stage a snapshot of the regular files, which the Loader moves over
+`mods/<id>/` at the next boot.
 
 ## Updating FloofyCrew itself
 

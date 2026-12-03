@@ -13,22 +13,32 @@ KiroCrew; it never ships a rebuilt host.
 
 ### Fixed
 
-- **A mod's runtime state moves across an update by rename, not by two copies.**
-  `installer.place` copied `mods/<id>/.floofy/` to a scratch directory, deleted
-  the tree, copied the source in and copied the state back. For a mod that
-  keeps an engine in its state (kirocrew-ide: 1.8 GB) that was minutes of I/O
-  per update, and a process killed between the copies (2026-11-29) left the mod
-  with an empty data dir and no engine. The new tree is now assembled under
-  `work/<id>/` — a new data-home directory beside `mods/` and `pending/`, on the
-  same filesystem — and swapped into `mods/<id>/` by renames (previous tree
-  aside as `<id>.floofy-old`, new tree in, `.floofy/` across, aside deleted
-  last), so `mods/<id>/` is never a half copy, a copy that fails leaves the
-  installed mod untouched, a hook's live unix socket in the state keeps
-  working, and an update interrupted at any point is finished by the next one.
-  A staged install (gateway running, no `--now`) leaves the running mod alone
-  and gives the stage one snapshot of the state's regular files, assembled in
-  `work/` and renamed into `pending/<id>/` complete. `floofy dev` links are
-  replaced without touching the checkout behind them.
+- **A `--now` update no longer loses a mod's runtime state to the hook that is
+  running it.** `installer.place` copied `mods/<id>/.floofy/` to a scratch
+  directory, deleted the tree, copied the source in and copied the state back.
+  The hook keeps running in the gateway throughout, and the Loader re-creates
+  `mods/<id>/.floofy/` by path for it on every config read and log line, so the
+  delete walked for seconds and then died with `[Errno 39] Directory not empty`;
+  a retry a minute later found that husk, took it for the state and finished
+  with exit 0 — the mod came back with a `.floofy/` holding only `source.json`
+  while the real state (kirocrew-ide: a 1.9 GB engine) sat in the scratch copy
+  (2026-11-29, 2026-12-03 twice). The copy was also minutes of I/O per update.
+  The new tree is now assembled under `work/<id>/` — a new data-home directory
+  beside `mods/` and `pending/`, on the same filesystem — and swapped into
+  `mods/<id>/` by renames (previous tree aside as `<id>.floofy-old`, new tree
+  in, `.floofy/` across, aside deleted last), so `mods/<id>/` is never a half
+  copy, nothing is copied however large the state, a copy that fails leaves the
+  installed mod untouched, a hook's live unix socket in the state keeps working,
+  and an update interrupted at any point is finished by the next one (the
+  aside's `.floofy/` is always the real state). A path the running hook
+  re-creates in the instant a rename finds it (a bare `.floofy/`, at most a
+  reopened log in it) is renamed aside as `<id>.husk<N>.floofy-old` and the
+  rename retried; husks are deleted once the swap is complete, and a tree with a
+  `floofy.json` is never treated as one. A staged install (gateway running, no
+  `--now`) leaves the running mod alone and gives the stage one snapshot of the
+  state's regular files, assembled in `work/` and renamed into `pending/<id>/`
+  complete. `floofy dev` links are replaced without touching the checkout
+  behind them.
 
 ## 1.3.19 — 2026-11-19
 

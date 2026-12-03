@@ -30,6 +30,7 @@ reused in-process by the manager UI:
 """
 from __future__ import annotations
 
+import errno
 import hashlib
 import json
 import os
@@ -576,20 +577,83 @@ def _build_tree(home: DataHome, mod_id: str, source_root: Path) -> Path:
 
 
 def _move(source: Path, target: Path) -> None:
-    """Rename ``source`` to ``target``; copy only when the two sit on different filesystems."""
+    """Rename ``source`` to an absent ``target``; copy only when the two sit on different filesystems."""
     try:
         source.rename(target)
-    except OSError:
+    except OSError as exc:
+        if exc.errno != errno.EXDEV:
+            raise
         shutil.move(str(source), str(target))
 
 
-def _carry_state(previous: Path, target: Path) -> bool:
-    """Move ``previous/.floofy`` into ``target/.floofy`` (a rename: no byte is copied); the target's own copy, if any, gives way."""
+#: How often :func:`_rename_in` retries over a live writer before giving up. Each attempt is a rename
+#: or two (microseconds); the writer re-creates the path at most once per config read or log line.
+_SWAP_ATTEMPTS = 100
+
+
+def _is_husk(path: Path) -> bool:
+    """A directory that appeared at a mod's place during a swap and that no install put there.
+
+    The gateway's hook keeps running through a ``--now`` install, and it re-creates
+    ``mods/<id>/.floofy/`` by path on every config read and log line (the Loader's
+    ``mod_data_dir`` is a ``mkdir(parents=True)``, the log handler reopens its file), so
+    in the instant ``mods/<id>/`` is away a husk can appear there: a bare ``.floofy/``
+    with at most a reopened log in it, never a tree with a ``floofy.json``.
+    """
+    return path.is_dir() and not path.is_symlink() and not (path / "floofy.json").exists()
+
+
+def _rename_in(source: Path, target: Path, husks: list[Path]) -> None:
+    """``os.rename(source, target)`` for a ``target`` that should be absent, retried over the gateway's live writer.
+
+    The 1.3.19 installer failed exactly here: an ``rmtree`` of the installed tree walked for
+    seconds while the running hook re-created ``.floofy/`` under it, ended with ``[Errno 39]
+    Directory not empty``, and the retry a minute later took the husk for the mod's state
+    (2026-11-29, 2026-12-03 twice; the real state sat in a scratch copy). A rename cannot
+    be interrupted that way, but it can still find the path re-created: then whatever sits
+    there is renamed aside as ``mods/<id>.husk<N>.floofy-old`` (one atomic rename, never a
+    deletion the writer could race) and the rename is tried again. Husks are deleted once
+    the swap is complete; the real state is never in one. A tree with a ``floofy.json`` is
+    not a husk — another install put it there — and is left alone.
+    """
+    mod_dir = target.parent if target.name == RUNTIME_DIR else target
+    for _ in range(_SWAP_ATTEMPTS):
+        try:
+            os.rename(source, target)  # POSIX: also replaces an *empty* directory at ``target``
+            return
+        except OSError as exc:
+            if exc.errno == errno.EXDEV:
+                if target.exists() or target.is_symlink():
+                    raise
+                shutil.move(str(source), str(target))
+                return
+            if exc.errno not in (errno.ENOTEMPTY, errno.EEXIST, errno.ENOTDIR, errno.EISDIR):
+                raise
+        if not _is_husk(target):
+            raise InstallError(f"{target} appeared while the update was swapping trees and is not a husk a running hook leaves (it has a floofy.json or is not a directory): left untouched; run the install again")
+        husk = mod_dir.with_name(f"{mod_dir.name}.husk{len(husks)}{ASIDE_SUFFIX}")
+        os.rename(target, husk)
+        husks.append(husk)
+    raise InstallError(f"{target} kept being re-created by a running process while the update was swapping trees ({_SWAP_ATTEMPTS} attempts): the previous tree and the mod's runtime state are intact at {mod_dir.with_name(mod_dir.name + ASIDE_SUFFIX)}; run the install again")
+
+
+def _sweep_husks(target: Path) -> None:
+    """Delete the husks an interrupted run of :func:`_swap_in` left beside ``mods/<id>/``; none ever holds runtime state."""
+    for husk in target.parent.glob(f"{target.name}.husk*{ASIDE_SUFFIX}"):
+        shutil.rmtree(husk, ignore_errors=True)
+
+
+def _carry_state(previous: Path, target: Path, husks: list[Path]) -> bool:
+    """Move ``previous/.floofy`` into ``target/.floofy`` (a rename: no byte is copied).
+
+    Whatever sits at ``target/.floofy`` gives way — the source tree's own copy, or the
+    husk the running hook re-created there after the new tree went in — by the same
+    rename-aside-and-retry as the tree swap.
+    """
     state = previous / RUNTIME_DIR
     if previous.is_symlink() or not state.is_dir():
         return False
-    _remove(target / RUNTIME_DIR)
-    _move(state, target / RUNTIME_DIR)
+    _rename_in(state, target / RUNTIME_DIR, husks)
     return True
 
 
@@ -599,7 +663,8 @@ def _swap_in(fresh: Path, target: Path) -> None:
     Renames only: the previous tree goes aside (``<id>.floofy-old``), the new one takes
     its place, the previous tree's ``.floofy/`` moves across, the aside is deleted last.
     ``mods/<id>/`` is absent for the instant between two renames and never holds a half
-    copy; a running hook keeps its open files throughout.
+    copy; a running hook keeps its open files throughout, and a path it re-creates in
+    that instant is set aside and deleted at the end (:func:`_rename_in`).
 
     An aside left by an interrupted run is finished first: its ``.floofy/`` is the real
     state (the run died before moving it), so it is carried over before the aside goes.
@@ -607,18 +672,22 @@ def _swap_in(fresh: Path, target: Path) -> None:
     stands in for it below.
     """
     aside = target.with_name(target.name + ASIDE_SUFFIX)
+    husks: list[Path] = []
+    _sweep_husks(target)
     if target.exists() or target.is_symlink():
         if aside.exists() or aside.is_symlink():
             if not target.is_symlink():
-                _carry_state(aside, target)
+                _carry_state(aside, target, husks)
             _remove(aside)
         if target.is_symlink():
             target.unlink()  # a `floofy dev` link: the link goes, the checkout behind it is not touched
         else:
             target.rename(aside)
-    _move(fresh, target)
-    _carry_state(aside, target)
+    _rename_in(fresh, target, husks)
+    _carry_state(aside, target, husks)
     _remove(aside)
+    for husk in husks:
+        shutil.rmtree(husk, ignore_errors=True)
 
 
 def place(home: DataHome, source: ResolvedSource, manifest: dict[str, Any], *, stage: bool) -> tuple[Path, str]:
