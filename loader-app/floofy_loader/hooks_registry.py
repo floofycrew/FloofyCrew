@@ -252,6 +252,8 @@ class HookRegistry:
         self._on_fault = on_fault
         self._router = router or _default_router
         self.faults: list[dict[str, str]] = []
+        #: raises from registrations already removed by ``deactivate`` (an in-flight call outlived the unload): logged, never a fault of the live mod
+        self.stale_faults: list[dict[str, str]] = []
 
     # -- registration -----------------------------------------------------------------------------
 
@@ -378,7 +380,23 @@ class HookRegistry:
         return slot.original if slot is not None else None
 
     def _fault(self, registration: Registration, exc: BaseException) -> None:
-        """A mod callback raised: log, drop that mod's hooks (fail-open), tell the runtime."""
+        """A mod callback raised: log, drop that mod's hooks (fail-open), tell the runtime.
+
+        Unless the registration is no longer in its slot: then the mod was deactivated (a reload, a
+        host change) while this callback was already awaiting the host, and the raise is the tail of
+        an unloaded mod finishing on globals its ``deactivate`` cleared. Attributing that to the mod
+        disabled the agent-backend-router on the owner's desk for a day (2026-12-03: an in-flight
+        ``AcpProvider.start`` outlived a reload, raised ``AttributeError`` on ``None``, and the mod
+        that had just been re-activated was marked ``Error`` for a fault of its previous incarnation).
+        The tail is logged and dropped; the live registrations stay.
+        """
+        with self._lock:
+            slot = self._slots.get(registration.target)
+            live = slot is not None and registration in slot.registrations
+        if not live:
+            logger.warning("hook %s on %s by mod %s raised %s after the mod was deactivated (an in-flight call outlived the unload); not a fault of the live mod: %s", registration.kind, registration.target, registration.mod_id, type(exc).__name__, exc)
+            self.stale_faults.append({"mod": registration.mod_id, "target": registration.target, "kind": registration.kind, "error": f"{type(exc).__name__}: {exc}"})
+            return
         logger.exception("hook %s on %s by mod %s raised %s: %s", registration.kind, registration.target, registration.mod_id, type(exc).__name__, exc)
         self.faults.append({"mod": registration.mod_id, "target": registration.target, "kind": registration.kind, "error": f"{type(exc).__name__}: {exc}"})
         self.deactivate(registration.mod_id)

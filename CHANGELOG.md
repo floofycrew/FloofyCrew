@@ -12,6 +12,15 @@ KiroCrew; it never ships a rebuilt host.
 ## Unreleased
 
 ### Fixed
+- **Loader**: a hook that raises after its mod was deactivated is no longer that
+  mod's fault. A reload (a host change, a `floofy install --now`) removes a
+  mod's registrations while one of its `replace` hooks may still be awaiting
+  the host; when that tail then raised on the globals the mod's `deactivate`
+  had cleared, the registry attributed it to the mod, which had just been
+  re-activated, and disabled it until the next reload (the agent-backend-router
+  on the owner's desk, 2026-12-03, host 0.14.0.6). A raise from a registration
+  no longer in its slot is logged as a stale tail (`HookRegistry.stale_faults`)
+  and dropped; the live registrations stay.
 
 - **A `--now` update no longer loses a mod's runtime state to the hook that is
   running it.** `installer.place` copied `mods/<id>/.floofy/` to a scratch

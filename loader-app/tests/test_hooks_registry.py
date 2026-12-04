@@ -360,3 +360,38 @@ def test_runtime_wires_hooks_and_disables_a_faulting_mod(tmp_path: Path, target_
     assert written["mods"]["hooker"]["reason"] == "Error" and written["faults"][0]["source"] == "hook"
     runtime.shutdown(None)
     assert target_module.greet is original and runtime.result.activations == {}
+
+
+def test_a_hook_that_outlives_its_mods_deactivation_is_a_stale_tail_not_a_fault(target_module):
+    """2026-12-03 on the owner's desk: the Loader deactivated the router on a reload while one of its ``replace`` hooks
+    on ``AcpProvider.start`` was awaiting the host; the hook then raised on its cleared globals and the registry
+    attributed the raise to the mod, which had just been re-activated, disabling it until the next reload. A raise
+    from a registration no longer in its slot is logged and dropped; the live registrations stay."""
+    faults: list[tuple[str, str, str]] = []
+    registry = HookRegistry(on_fault=lambda mod, target, exc: faults.append((mod, target, type(exc).__name__)))
+    released = asyncio.Event()
+    state: dict | None = {"calls": 0}
+
+    async def tail(call_next, kind):
+        result = await call_next(kind)
+        await released.wait()
+        state["calls"] += 1  # the deactivated mod's bookkeeping on a global its deactivate() cleared
+        return result
+
+    registry.for_mod("router").replace("floofy_test_target:fetch_status", tail)
+
+    async def scenario():
+        nonlocal state
+        task = asyncio.create_task(target_module.fetch_status("health"))
+        await asyncio.sleep(0)
+        registry.deactivate("router")  # the Loader unloads the mod mid-flight
+        state = None
+        registry.for_mod("router").replace("floofy_test_target:fetch_status", lambda call_next, kind: call_next(kind))  # re-activated
+        released.set()
+        return await task
+
+    # the stale tail is dropped like any faulting replace (the rest of the chain answers the caller), but nothing is faulted
+    assert asyncio.run(scenario()) == {"kind": "health", "ok": True}
+    assert faults == [], "the re-activated mod is not faulted for its previous incarnation's tail"
+    assert [r.mod_id for r in registry.registrations()] == ["router"], "the live registration stays"
+    assert registry.faults == [] and len(registry.stale_faults) == 1 and registry.stale_faults[0]["mod"] == "router" and "TypeError" in registry.stale_faults[0]["error"]
