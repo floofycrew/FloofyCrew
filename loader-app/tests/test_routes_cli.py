@@ -117,3 +117,28 @@ def test_registry_route_grades_for_the_payload_the_launcher_boots_next(tmp_path:
     assert _body(registry_response(runtime))["host"]["restartPending"] is False
     HostState({}, "not-a-version", "2026-01-01T00:00:00Z").save(data)
     assert _body(registry_response(runtime))["host"] == {"running": "0.7.0.5", "graded": "0.7.0.5", "restartPending": False}
+
+
+def test_registry_route_serves_the_cached_git_check_for_git_installed_mods(tmp_path: Path, monkeypatch):
+    """A mod installed from a git reference: the row comes from cache/git-updates.json (no network in the Loader), in the registry row's shape."""
+    runtime, data = _runtime(tmp_path, monkeypatch)
+    make_mod(data, "alpha", version="1.0.0")
+    url = "ssh://forge.example/pkg/Alpha"
+    commit = "a" * 40
+    (data.mods / "alpha" / ".floofy").mkdir(parents=True, exist_ok=True)
+    (data.mods / "alpha" / ".floofy" / "source.json").write_text(json.dumps({"source": "git", "ref": f"{url}@1.0.0", "tier": "unlisted", "commit": commit, "git": {"url": url, "tag": "1.0.0", "ref": None, "subdirectory": None, "commit": commit}}), encoding="utf-8")
+    pending = _body(registry_response(runtime))["updates"]["alpha"]
+    assert pending["source"] == "git" and pending["update"] is False and pending["gitCheck"]["status"] == "pending" and "not checked yet" in pending["why"]
+    track = {"url": url, "subdirectory": None, "mode": "tag", "tag": "1.0.0", "branch": None, "commit": commit, "installed": "1.0.0", "prefix": "", "recoveredFrom": "record"}
+    (data.cache / "git-updates.json").write_text(json.dumps({"schema": 1, "mods": {"alpha": {"status": "ok", "installed": "1.0.0", "track": track, "candidate": {"version": "1.1.0", "tag": "1.1.0", "commit": "b" * 40, "branch": None}, "why": "", "checkedAt": "2026-12-12T08:00:00Z"}}}), encoding="utf-8")
+    row = _body(registry_response(runtime))["updates"]["alpha"]
+    assert row["update"] is True and row["candidate"] == "1.1.0" and row["inRegistry"] is False and row["tier"] == "unlisted" and row["gitCheck"]["status"] == "ok" and row["repo"] == url
+    failed = {"status": "failed", "installed": "1.0.0", "track": track, "candidate": None, "why": "update check failed: authentication failed (expired or missing git credentials, e.g. an ssh key or certificate) — retried later", "reason": "auth", "error": "Permission denied (publickey)", "failures": 1, "checkedAt": "2026-12-12T09:00:00Z"}
+    (data.cache / "git-updates.json").write_text(json.dumps({"schema": 1, "mods": {"alpha": failed}}), encoding="utf-8")
+    row = _body(registry_response(runtime))["updates"]["alpha"]
+    assert row["update"] is False and row["gitCheck"]["status"] == "failed" and row["gitCheck"]["reason"] == "auth" and "retried later" in row["why"]
+    # a record lost to an older FloofyCrew, which the trigger's check could not recover
+    (data.mods / "alpha" / ".floofy" / "source.json").unlink()
+    (data.cache / "git-updates.json").write_text(json.dumps({"schema": 1, "mods": {"alpha": {"status": "unknown", "why": "source unknown — reinstall once to enable updates", "checkedAt": "2026-12-12T09:00:00Z"}}}), encoding="utf-8")
+    row = _body(registry_response(runtime))["updates"]["alpha"]
+    assert row["sourceUnknown"] is True and row["update"] is False and "reinstall once" in row["why"]

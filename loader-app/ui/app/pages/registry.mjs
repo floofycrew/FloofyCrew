@@ -253,7 +253,7 @@ export function RegistryPage({ manager, rest }) {
               "div",
               { key: id, style: { borderTop: styles.row.borderTop, padding: "0.4rem 0" }, "data-testid": `floofycrew-update-row-${id}` },
               React.createElement("strong", null, id),
-              ` ${update.installed} → ${update.candidate}${update.verdict ? ` (${update.verdict} here)` : " (untested here)"} `,
+              ` ${update.installed} → ${update.candidate}${update.verdict ? ` (${update.verdict} here)` : update.source === "git" ? " (from its git repository, untested here)" : " (untested here)"} `,
               update.changelog ? React.createElement("a", { href: update.changelog, target: "_blank", rel: "noopener noreferrer", style: styles.accent, "data-testid": `floofycrew-update-changelog-${id}` }, "release notes") : null,
               React.createElement("div", { style: { marginTop: "0.2rem" } }, React.createElement(BusyButton, { style: { ...styles.button, ...styles.primary }, disabled: busy, running: manager.running(`/mods/${encodeURIComponent(id)}/update`, { now: undefined }), label: "Update (staged)", busyLabel: "Updating…", onClick: () => manager.act(`/mods/${encodeURIComponent(id)}/update`, {}) }), React.createElement(BusyButton, { style: styles.button, disabled: busy, running: manager.running(`/mods/${encodeURIComponent(id)}/update`, { now: true }), label: "Update now", busyLabel: "Updating…", onClick: () => manager.act(`/mods/${encodeURIComponent(id)}/update`, { now: true }) })),
             ),

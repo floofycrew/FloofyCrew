@@ -27,6 +27,14 @@ the PATH wrapper on the public one; design DR-3). It performs, best-effort:
   is not usable (never fetched, refused, errored), because FloofyCrew's own
   registry is the one source the user consented to at ``floofy init``. Once it
   is usable it falls under the daily rule like every other source;
+* the **git update check** (:mod:`floofy_core.gitupdates`): every mod installed
+  from a git reference has its repository asked with ``git ls-remote`` at most
+  every :data:`floofy_core.gitupdates.CHECK_TTL` seconds (a failed check retries
+  after an hour, backing off), so the App's update badge covers those mods too.
+  On the hourly timer it runs in place (each remote bounded by a timeout); on
+  the PATH wrapper — the run right before a gateway starts — it is handed to a
+  detached background ``floofy update --check --git-only`` so a slow remote or
+  an expired credential can never delay the gateway;
 * the **quarantine heal** (Requirement 6.7; :mod:`floofy_core.quarantine_heal`),
   last: a mod the host update parked comes back when the registry cache grades a
   version ``tested``/``expected`` on the current host. It runs after the refresh
@@ -44,6 +52,8 @@ fetched); the audit trail comes from the steps themselves
 from __future__ import annotations
 
 import json
+import os
+import subprocess
 import time
 from datetime import datetime, timezone
 from typing import Any
@@ -100,6 +110,7 @@ def _default_source_step(ctx: Any, *, fetch: bool) -> str:
 def run(ctx: Any, *, now: float | None = None) -> dict[str, Any]:
     """The trigger's freshness pass; returns a small report for ``--json`` documents. Never raises."""
     report = _updates(ctx, now=now)
+    report["git"] = _git_step(ctx, now=now)
     # 3. the quarantine heal (Requirement 6.7), on every path above — offline or with the update steps disabled the
     # cache may already hold the row that frees a parked mod; after the refresh so a row published this hour acts now
     report["quarantine"] = _quarantine_step(ctx)
@@ -163,6 +174,62 @@ def _updates(ctx: Any, *, now: float | None = None) -> dict[str, Any]:
     except Exception as exc:  # noqa: BLE001
         report["registry"] = f"error: {exc}"
     return report
+
+
+#: How the background check is started (a seam for the tests).
+_popen = subprocess.Popen
+
+#: Set by the PATH wrapper around ``floofy apply --if-changed`` (:func:`floofy_core.triggers.path_wrapper_script`): a gateway is about to start.
+WRAPPER_ENV = "FLOOFY_WRAPPER_ACTIVE"
+
+
+def _git_step(ctx: Any, *, now: float | None = None) -> str:
+    """The unattended git update check; never raises, never blocks a gateway start."""
+    try:
+        if ctx.offline:
+            return "offline"
+        try:
+            enabled = bool(ctx.settings().get("updates.check"))
+        except Exception:  # noqa: BLE001
+            enabled = True
+        if not enabled:
+            return "disabled (updates.check false)"
+        from .gitupdates import acquire_background_lock, any_due, check  # noqa: PLC0415
+        from .modstore import installed_mods  # noqa: PLC0415
+        from .registry import IndexCache  # noqa: PLC0415
+
+        mods = installed_mods(ctx.home, include_broken=False)
+        cache = IndexCache.load(ctx.home)
+        in_registry = lambda mod_id: cache.find(mod_id) is not None  # noqa: E731
+        if not any_due(ctx.home, mods, now=now, in_registry=in_registry):
+            return "fresh"
+        if os.environ.get(WRAPPER_ENV):
+            if not acquire_background_lock(ctx.home, now=now):
+                return "a background check is already running"
+            return _spawn_background_check(ctx)
+        results = check(ctx.home, mods, force=False, now=now, in_registry=in_registry)
+    except Exception as exc:  # noqa: BLE001 - the trigger's job is re-applying patches
+        return f"error: {exc}"
+    asked = [r for r in results if r.checked]
+    updates = sum(1 for r in results if r.candidate is not None)
+    failed = sum(1 for r in asked if r.status == "failed")
+    unknown = sum(1 for r in results if r.status == "unknown")
+    return f"checked {len(asked)} git mod(s): {updates} update(s) known, {failed} check(s) failed, {unknown} with an unknown source"
+
+
+def _spawn_background_check(ctx: Any) -> str:
+    from .gitupdates import release_background_lock  # noqa: PLC0415
+    from .triggers import self_command  # noqa: PLC0415
+
+    argv = [*self_command(ctx.host_home), "--quiet", "update", "--check", "--git-only", "--due-only"]
+    env = {k: v for k, v in os.environ.items() if k != WRAPPER_ENV}
+    env["FLOOFY_ACTOR"] = "trigger"
+    try:
+        _popen(argv, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True, close_fds=True)  # noqa: S603
+    except OSError as exc:
+        release_background_lock(ctx.home)
+        return f"error: cannot start the background check: {exc}"
+    return "started in the background"
 
 
 def _quarantine_step(ctx: Any) -> str:

@@ -501,7 +501,7 @@ def test_update_check_and_one_click_update_share_the_cli_path(homes: Path):
         status, body = app.call("updates.check")
         assert status == 200, body
         plan = body["json"]["plan"]
-        assert plan == [{"id": "reggy", "key": "reggy", "installed": "1.0.0", "candidate": "1.1.0", "verdict": "expected", "why": "", "inRegistry": True, "update": True, "changelog": "https://forge.example/reggy/releases/1.1.0"}]
+        assert plan == [{"id": "reggy", "key": "reggy", "source": "registry", "installed": "1.0.0", "candidate": "1.1.0", "verdict": "expected", "why": "", "inRegistry": True, "update": True, "changelog": "https://forge.example/reggy/releases/1.1.0"}]
         assert any("release notes: https://forge.example/reggy/releases/1.1.0" in line for line in body["transcript"])
         assert app.audit() == []
         # the one-click update: `update reggy` — staged by default (a gateway runs), the same rows as the CLI

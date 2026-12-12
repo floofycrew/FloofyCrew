@@ -19,7 +19,7 @@ automation switches that answer a question by themselves (``--yes``,
 | POST | ``/mods/update-all`` | ``{now?}`` | ``update --all [--now]`` |
 | POST | ``/mods/{id}/enable`` · ``/disable`` | ``{reload?=true}`` | ``enable|disable <id> [--no-reload]`` |
 | POST | ``/mods/{id}/uninstall`` | ``{now?, keepConfig?}`` | ``uninstall <id> [--now] [--keep-config]`` |
-| POST | ``/mods/{id}/update`` | ``{now?}`` | ``update <id> [--now]`` |
+| POST | ``/mods/{id}/update`` | ``{now?, to?}`` | ``update <id> [--now] [--to <version>]`` (``to``: install exactly that version — a rollback when older; registry version or git tag) |
 | POST | ``/mods/{id}/yeet`` | ``{reason?}`` | ``yeet <id> --reason REASON`` |
 | GET | ``/mods/{id}/info`` | | ``info <id>`` |
 | POST | ``/yeet`` | ``{ids[], reason?}`` | ``yeet <ids…> --reason REASON`` |
@@ -204,6 +204,9 @@ def _update_one(params: dict[str, str], body: dict[str, Any], query: dict[str, l
     argv = ["update", _mod_id(params)]
     if _flag(body, "now"):
         argv.append("--now")
+    to = _text(body, "to", pattern=_HOSTVER, what="version")
+    if to:
+        argv += ["--to", to]
     return argv
 
 

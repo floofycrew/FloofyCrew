@@ -11,6 +11,32 @@ KiroCrew; it never ships a rebuilt host.
 
 ## Unreleased
 
+### Added
+- **Updates for mods installed from a git reference.** A mod installed with
+  `floofy install ssh://…@<tag>` (or `https://….git`, or a branch) was never
+  offered an update: `floofy update` and the App only asked the registry.
+  FloofyCrew now asks the mod's repository with `git ls-remote` (no clone, your
+  own git credentials, never a prompt): the newest SemVer tag with the
+  installed tag's prefix — stable installs see stable tags, pre-release
+  installs newer pre-releases — or the head of the branch the mod follows; a
+  commit pin is left alone. The answer reaches every update surface a registry
+  update uses (the App's badge and Update buttons, *Check for updates*,
+  *Update all*, the dashboard reminder, `floofy update [--check]`), and the
+  update re-installs from a fresh clone held to the commit the check saw. The
+  unlisted-source line typed for that repository at the install is carried to
+  its updates (audit `how: carried`). The hourly trigger checks each repository
+  at most every 6 h; on the PATH wrapper the check runs detached so a gateway
+  start never waits. An unreachable remote or an expired credential is an
+  *update check failed* badge with the reason, retried after 1 h, 2 h … 6 h,
+  never an error. `floofy update <id> --to <version>` installs an exact
+  version (a rollback), for registry and git mods; `--git-only` limits a run to
+  git mods. Hosts that installed git mods with an older FloofyCrew need only
+  this update: a record missing its repository block is rebuilt from its `ref`
+  text, the audit log or the manifest's `links` and written back once; a mod
+  with nothing to recover shows *source unknown — reinstall once to enable
+  updates*. A git-installed mod whose id is also in a registry now follows its
+  repository, not the registry.
+
 ### Fixed
 - **Loader**: a hook that raises after its mod was deactivated is no longer that
   mod's fault. A reload (a host change, a `floofy install --now`) removes a

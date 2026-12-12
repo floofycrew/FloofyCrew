@@ -30,7 +30,10 @@ The install flow, in the order the user experiences it:
 while a gateway runs (``--now`` removes immediately and reloads), drops the flag
 and re-applies the Patcher set. ``enable``/``disable`` flip the flag, reload a
 running gateway and re-apply. ``update`` picks the newest version the registry
-cache knows to work on this host (Requirement 9.2) and reuses the install flow.
+cache knows to work on this host (Requirement 9.2) and reuses the install flow;
+a mod installed from a git reference is checked with ``git ls-remote`` instead
+(:mod:`floofy_core.gitupdates`: a newer SemVer tag, or the branch head it
+follows) and re-installed from a fresh clone at the new point.
 ``dev`` symlinks a checkout into ``mods/<id>`` and streams its log.
 """
 from __future__ import annotations
@@ -44,7 +47,7 @@ from typing import Any
 
 from ..consent import ACCEPT_PHRASE
 from ..gitsource import UNLISTED_SOURCE_LINE
-from ..installer import CONFIRM_KINDS, InstallError, ResolvedSource, disclose, manifest_of, place, resolve_source, run_handlers, validate
+from ..installer import CONFIRM_KINDS, InstallError, ResolvedSource, disclose, manifest_of, place, resolve_git, resolve_source, run_handlers, validate
 from ..modstore import read_source
 from ..registry import IndexCache
 from ..registry_sources import SourceStore
@@ -92,11 +95,14 @@ def register(sub: argparse._SubParsersAction) -> None:
         p.add_argument("--no-reload", action="store_true", help="do not reload a running gateway")
         p.set_defaults(handler=fn)
 
-    up = sub.add_parser("update", help="update installed mods to the newest version the registry cache knows to work here")
-    up.add_argument("ids", nargs="*", help="mod ids (default: what --all covers)")
-    up.add_argument("--all", action="store_true", help="every installed mod that came from the registry")
+    up = sub.add_parser("update", help="update installed mods: registry mods to the newest version the registry cache knows to work here, git-installed mods to their newest tag (or branch head) found with git ls-remote")
+    up.add_argument("ids", nargs="*", help="mod ids (default: every mod installed from the registry or a git reference)")
+    up.add_argument("--all", action="store_true", help="every installed mod (those from a path, an archive or a URL are reported, not updated)")
     up.add_argument("--now", action="store_true", help="install immediately and reload a running gateway")
-    up.add_argument("--check", action="store_true", help="only report what would update")
+    up.add_argument("--check", action="store_true", help="only report what would update (asks each git remote now; registry mods read the cache)")
+    up.add_argument("--git-only", action="store_true", help="only the mods installed from a git reference")
+    up.add_argument("--to", dest="to_version", default=None, metavar="VERSION", help="one mod only: install exactly this version (a rollback when it is older) — a registry version, or the tag of that version for a git-installed mod")
+    up.add_argument("--due-only", action="store_true", help=argparse.SUPPRESS)  # the trigger's background check: ask only the remotes that are due
     up.add_argument("--confirm-governance-target", action="append", default=[], metavar="PATH")
     up.add_argument("--accept-flags", action="store_true")
     up.set_defaults(handler=update)
@@ -233,7 +239,7 @@ def list_mods(ctx: CliContext, args: argparse.Namespace) -> int:
 # --- install ----------------------------------------------------------------------------------
 
 
-def _confirm_install(ctx: CliContext, disclosure, *, pre_confirmed: list[str], accept_flags: bool, accept_unlisted: bool = False, prior_kinds: frozenset[str] = frozenset()) -> tuple[bool, list[str], str, str | None]:
+def _confirm_install(ctx: CliContext, disclosure, *, pre_confirmed: list[str], accept_flags: bool, accept_unlisted: bool = False, prior_kinds: frozenset[str] = frozenset(), unlisted_carried: bool = False) -> tuple[bool, list[str], str, str | None]:
     """Return ``(go, confirmed_targets, refusal, unlisted_how)`` after the Requirement 11.7 / 11.4 / 8.8 questions.
 
     The unlisted-source line of a git reference is confirmed like the one-time
@@ -247,6 +253,11 @@ def _confirm_install(ctx: CliContext, disclosure, *, pre_confirmed: list[str], a
     kinds asks nothing again; a kind the repaired version grew still needs the
     yes. Governance targets, flags and the unlisted-source line are never
     covered by it (Requirement 6.7).
+
+    ``unlisted_carried``: an update of a mod installed from a git reference,
+    fetched from the very repository the user accepted at the install — the
+    unlisted-source line was confirmed for that repository then and is carried
+    (``unlisted_how`` ``carried``); the code-kind yes is still asked.
     """
     asked_kinds = [k for k in disclosure.confirm_kinds if k not in prior_kinds]
     if asked_kinds:
@@ -258,7 +269,10 @@ def _confirm_install(ctx: CliContext, disclosure, *, pre_confirmed: list[str], a
             return False, [], f"install of {disclosure.mod_id} declined: flags not accepted (--accept-flags or --yes for automation)", None
     unlisted_how: str | None = None
     if disclosure.unlisted_source:
-        if accept_unlisted:
+        if unlisted_carried:
+            unlisted_how = "carried"
+            ctx.console.transcript.append("unlisted source: accepted at the install from this repository; carried to the update")
+        elif accept_unlisted:
             unlisted_how = "flag"
             ctx.console.transcript.append("unlisted source: accepted with --accept-unlisted-source")
         else:
@@ -384,7 +398,7 @@ def _say_dependency_summary(ctx: CliContext, mod_id: str, results: list[dict[str
         ctx.warn(f"  {mod_id} requires {r['id']} {r.get('range') or ''}: {r['status']} — {r.get('detail') or ''}; {mod_id} stays inactive (Dependency) until it is installed")
 
 
-def install_source(ctx: CliContext, source: ResolvedSource, *, now: bool, disabled: bool = False, pre_confirmed: list[str], accept_flags: bool, keep_enabled: bool = False, accept_unlisted: bool = False, dependency_of: dict[str, Any] | None = None, _visiting: frozenset[str] = frozenset(), defer_reload: bool = False, prior_kinds: frozenset[str] = frozenset()) -> dict[str, Any]:
+def install_source(ctx: CliContext, source: ResolvedSource, *, now: bool, disabled: bool = False, pre_confirmed: list[str], accept_flags: bool, keep_enabled: bool = False, accept_unlisted: bool = False, dependency_of: dict[str, Any] | None = None, _visiting: frozenset[str] = frozenset(), defer_reload: bool = False, prior_kinds: frozenset[str] = frozenset(), unlisted_carried: bool = False) -> dict[str, Any]:
     """Validate → plan dependencies → disclose → confirm → install dependencies → place → seam handlers → flag → audit (→ reload).
 
     Shared by install/update/profile. ``dependency_of`` marks a recursive call made
@@ -407,7 +421,7 @@ def install_source(ctx: CliContext, source: ResolvedSource, *, now: bool, disabl
     try:
         if not report.ok:
             raise InstallError(f"{disclosure.mod_id}: `floofy validate` found {len(report.errors)} error(s); not installed")
-        go, confirmed, refusal, unlisted_how = _confirm_install(ctx, disclosure, pre_confirmed=pre_confirmed, accept_flags=accept_flags or ctx.assume_yes, accept_unlisted=accept_unlisted, prior_kinds=prior_kinds)
+        go, confirmed, refusal, unlisted_how = _confirm_install(ctx, disclosure, pre_confirmed=pre_confirmed, accept_flags=accept_flags or ctx.assume_yes, accept_unlisted=accept_unlisted, prior_kinds=prior_kinds, unlisted_carried=unlisted_carried)
         if not go:
             ctx.audit.record("install", mod=disclosure.mod_id, version=disclosure.version, result="declined", detail=refusal, governanceFlags=[f["code"] for f in disclosure.flags], source=source.to_dict(), commit=source.commit, tier=source.tier)
             raise InstallError(refusal)
@@ -583,58 +597,98 @@ def disable(ctx: CliContext, args: argparse.Namespace) -> int:
 
 
 def update(ctx: CliContext, args: argparse.Namespace) -> int:
+    from ..gitupdates import track_for  # noqa: PLC0415
+
     if not args.check:
         ctx.require_consent("update mods")
+    wanted = set(args.ids)
+    if args.to_version and len(wanted) != 1:
+        raise CliError("--to installs one exact version: name exactly one mod id")
     cache = IndexCache.load(ctx.home)
-    if not cache.mods:
+    installed = [mod for mod in ctx.mods(include_broken=False) if not wanted or mod.id in wanted]
+    git_mods: list[Any] = []
+    registry_mods: list[tuple[Any, dict[str, Any]]] = []
+    for mod in installed:
+        source = read_source(mod.dir)
+        key = str(source.get("registryKey") or mod.id)
+        _track, status = track_for(mod, ctx.home, record=source, in_registry=cache.find(key) is not None)
+        if status in ("git", "unknown"):
+            git_mods.append(mod)
+        elif not args.git_only and (wanted or args.all or source.get("source") == "registry"):
+            registry_mods.append((mod, source))
+    plan: list[dict[str, Any]] = []
+    if not args.git_only and not cache.mods:
         # Requirement 8.12 on demand: a host that never recorded the edition's default source (installed before the default
         # existed, or whose trigger never ran) would answer "the registry cache is empty" forever; record and fetch it first
         if _heal_default_registry(ctx, why="floofy update"):
             cache = IndexCache.load(ctx.home)
-    if not cache.mods:
-        raise CliError("the registry cache is empty: " + ("; ".join(cache.notes) if cache.notes else "nothing to update from") + " (floofy registry refresh)")
+    if not args.git_only and not cache.mods:
+        if not git_mods:
+            raise CliError("the registry cache is empty: " + ("; ".join(cache.notes) if cache.notes else "nothing to update from") + " (floofy registry refresh)")
+        if registry_mods:
+            ctx.warn("the registry cache is empty: registry mods were not checked (floofy registry refresh)")
+        registry_mods = []
     current = ctx.current_payload()
-    target = ctx.registry_target()
-    wanted = set(args.ids)
-    plan: list[dict[str, Any]] = []
-    for mod in ctx.mods(include_broken=False):
-        if wanted and mod.id not in wanted:
-            continue
-        source = read_source(mod.dir)
+    target = ctx.registry_target() if registry_mods else {}
+    for mod, source in registry_mods:
         key = source.get("registryKey") or mod.id
-        if not wanted and not args.all and source.get("source") != "registry":
-            continue
         best = cache.best_version(str(key), **target)
         picked = best.version
-        row: dict[str, Any] = {"id": mod.id, "key": str(key), "installed": mod.version, "candidate": picked.version if picked else None, "verdict": best.verdict, "why": best.why, "inRegistry": best.entry is not None}
+        if args.to_version:
+            entry = cache.find(str(key))
+            picked = entry.version(args.to_version) if entry is not None else None
+        row: dict[str, Any] = {"id": mod.id, "key": str(key), "source": "registry", "installed": mod.version, "candidate": picked.version if picked else None, "verdict": best.verdict, "why": best.why if not args.to_version else ("" if picked else f"{key} has no version {args.to_version} in the registry cache"), "inRegistry": best.entry is not None}
         try:
-            newer = picked is not None and Version.parse(picked.version) > Version.parse(mod.version)
+            newer = picked is not None and (Version.parse(picked.version) != Version.parse(mod.version) if args.to_version else Version.parse(picked.version) > Version.parse(mod.version))
         except InvalidVersion:
             newer = False
         row["update"] = newer
         # the release notes of the candidate (Requirement 16.6): the record's changelog URL, else the mod's repository
         row["changelog"] = (picked.changelog if picked is not None else None) or (best.entry.repo if best.entry is not None else None)
         plan.append(row)
+    git_plan = _git_plan(ctx, git_mods, args, in_registry=lambda mod_id: cache.find(mod_id) is not None)
+    plan.extend(row for row, _track, _candidate in git_plan)
+    plan.sort(key=lambda row: row["id"])
     ctx.set_result(plan=plan, applied=[])
     for row in plan:
         if row["update"]:
-            ctx.say(f"{row['id']}: {row['installed']} -> {row['candidate']}" + (f" ({row['verdict']} here)" if row["verdict"] else " (untested here)") + (f" — release notes: {row['changelog']}" if row.get("changelog") else ""))
+            if row["source"] == "git":
+                ctx.say(f"{row['id']}: {row['installed']} -> {row['candidate']} (from git {row['git']['url']}" + (f" tag {row['git']['candidateTag']}" if row["git"].get("candidateTag") else "") + ")" + (f" — {row['why']}" if row.get("why") else ""))
+            else:
+                ctx.say(f"{row['id']}: {row['installed']} -> {row['candidate']}" + (f" ({row['verdict']} here)" if row["verdict"] else " (untested here)") + (f" — release notes: {row['changelog']}" if row.get("changelog") else ""))
+        elif row.get("gitCheck", {}).get("status") == "failed":
+            ctx.say(f"{row['id']}: {row['why']} ({row['gitCheck'].get('error')})")
         else:
             ctx.say(f"{row['id']}: up to date at {row['installed']}" + (f" ({row['why']})" if row["why"] else ""))
     if args.check:
         return 0
+    git_by_id = {row["id"]: (track, candidate) for row, track, candidate in git_plan}
     for row in [r for r in plan if r["update"]]:
         source: ResolvedSource | None = None
         try:
-            source = resolve_source(f"{row['key']}@{row['candidate']}", home=ctx.home, opener_for=ctx.url_opener, **target)
-            outcome = install_source(ctx, source, now=args.now, pre_confirmed=list(args.confirm_governance_target), accept_flags=args.accept_flags, keep_enabled=True)
-            ctx.result["applied"].append({"id": row["id"], "version": row["candidate"], "outcome": outcome})
+            if row["source"] == "git":
+                track, candidate = git_by_id[row["id"]]
+                source = _resolve_git_update(ctx, row["id"], track, candidate)
+                outcome = install_source(ctx, source, now=args.now, pre_confirmed=list(args.confirm_governance_target), accept_flags=args.accept_flags, keep_enabled=True, accept_unlisted=True, unlisted_carried=True)
+                version = str((outcome.get("disclosure") or {}).get("version") or candidate.version)
+            else:
+                source = resolve_source(f"{row['key']}@{row['candidate']}", home=ctx.home, opener_for=ctx.url_opener, **target)
+                outcome = install_source(ctx, source, now=args.now, pre_confirmed=list(args.confirm_governance_target), accept_flags=args.accept_flags, keep_enabled=True)
+                version = row["candidate"]
+            ctx.result["applied"].append({"id": row["id"], "version": version, "outcome": outcome})
         except InstallError as exc:
             ctx.warn(f"{row['id']}: update failed: {exc}")
             ctx.result["applied"].append({"id": row["id"], "version": row["candidate"], "error": str(exc)})
         finally:
             if source is not None:
                 source.cleanup()
+    if git_plan and ctx.result["applied"]:
+        # the cache described the old install: check the new one now (a rollback shows its update again; a staged
+        # install keeps describing the tree still in mods/ until the gateway applies pending/)
+        from ..gitupdates import check as git_check  # noqa: PLC0415
+
+        updated = {a["id"] for a in ctx.result["applied"] if "error" not in a}
+        git_check(ctx.home, [m for m in ctx.mods(include_broken=False) if m.id in git_by_id and m.id in updated], force=True, in_registry=lambda mod_id: cache.find(mod_id) is not None)
     failed = [a for a in ctx.result["applied"] if "error" in a]
     if ctx.result["applied"]:
         # one summary row for the operation; each successful update also wrote its own `install` row
@@ -646,6 +700,78 @@ def update(ctx: CliContext, args: argparse.Namespace) -> int:
             mods=[{"id": a["id"], "version": a["version"], "ok": "error" not in a} for a in ctx.result["applied"]],
         )
     return 0 if not failed else 1
+
+
+def _git_plan(ctx: CliContext, mods: list[Any], args: argparse.Namespace, *, in_registry) -> list[tuple[dict[str, Any], Any, Any]]:
+    """``[(row, track, candidate)]`` for the git-installed mods: one ``git ls-remote`` per repository (cached when offline or ``--due-only``)."""
+    from ..gitupdates import Candidate, LsRemoteError, check as git_check, find_tag, ls_remote  # noqa: PLC0415
+
+    if not mods:
+        return []
+    background = bool(getattr(args, "due_only", False))
+    try:
+        results = git_check(ctx.home, mods, force=not background, ask_remote=not ctx.offline, in_registry=in_registry)
+    finally:
+        if background:
+            from ..gitupdates import release_background_lock  # noqa: PLC0415
+
+            release_background_lock(ctx.home)
+    out: list[tuple[dict[str, Any], Any, Any]] = []
+    for result in results:
+        track = result.track
+        candidate = result.candidate
+        why = result.why
+        if args.to_version and track is not None:
+            candidate = None
+            if ctx.offline:
+                why = "--to needs the remote (offline)"
+            else:
+                try:
+                    found = find_tag(track, ls_remote(track.url), args.to_version) if track.mode == "tag" else None
+                except LsRemoteError as exc:
+                    found, why = None, f"update check failed: {exc}"
+                else:
+                    why = "" if found else (f"the remote has no tag for version {args.to_version}" if track.mode == "tag" else f"--to needs a tag-installed mod (this one follows {track.mode} {track.branch or track.commit or ''})".rstrip())
+                candidate = found if isinstance(found, Candidate) and found.version != track.installed else None
+                if found is not None and found.version == track.installed:
+                    why = f"already at {track.installed}"
+        row: dict[str, Any] = {
+            "id": result.mod_id,
+            "key": result.mod_id,
+            "source": "git" if track is not None else "unknown",
+            "installed": track.installed if track is not None else next((m.version for m in mods if m.id == result.mod_id), None),
+            "candidate": candidate.label if candidate is not None else None,
+            "verdict": None,
+            "why": why,
+            "inRegistry": False,
+            "update": candidate is not None and (result.status != "failed" or bool(args.to_version)),
+            "changelog": None,
+            "git": {**(track.to_dict() if track is not None else {}), "candidateTag": candidate.tag if candidate is not None else None, "candidateCommit": candidate.commit if candidate is not None else None},
+            "gitCheck": {"status": result.status, "reason": result.reason, "error": result.error, "migrated": result.migrated},
+        }
+        if result.status == "unknown":
+            row["sourceUnknown"] = True
+        out.append((row, track, candidate))
+    return out
+
+
+def _resolve_git_update(ctx: CliContext, mod_id: str, track: Any, candidate: Any) -> ResolvedSource:
+    """Clone the update through the normal git install path and hold it to what the check saw."""
+    reference = track.reference(candidate)
+    source = resolve_git(reference, home=ctx.home)
+    try:
+        manifest = manifest_of(source.root)
+        if str(manifest.get("id") or "") != mod_id:
+            raise InstallError(f"{reference.text}: the checkout holds mod {manifest.get('id')!r}, not {mod_id!r} — refusing the update")
+        if candidate.commit and source.commit != candidate.commit:
+            raise InstallError(f"{reference.text}: the clone resolved to commit {str(source.commit)[:12]}, the update check saw {candidate.commit[:12]} (the {'tag' if candidate.tag else 'branch'} moved since) — run `floofy update --check` and try again")
+    except InstallError:
+        source.cleanup()
+        raise
+    except (OSError, ValueError) as exc:
+        source.cleanup()
+        raise InstallError(f"{reference.text}: floofy.json is unreadable: {exc}") from exc
+    return source
 
 
 # --- dev ---------------------------------------------------------------------------------------------
