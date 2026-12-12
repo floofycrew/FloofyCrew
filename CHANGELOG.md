@@ -34,8 +34,9 @@ KiroCrew; it never ships a rebuilt host.
   this update: a record missing its repository block is rebuilt from its `ref`
   text, the audit log or the manifest's `links` and written back once; a mod
   with nothing to recover shows *source unknown — reinstall once to enable
-  updates*. A git-installed mod whose id is also in a registry now follows its
-  repository, not the registry.
+  updates*. A git-installed mod whose id is also listed in a registry keeps
+  the registry update path it had in 1.3.19; git checks cover only mods the
+  registry does not list.
 
 ### Fixed
 - **Loader**: a hook that raises after its mod was deactivated is no longer that

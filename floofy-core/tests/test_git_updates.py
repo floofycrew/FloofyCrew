@@ -413,3 +413,43 @@ def test_trigger_on_the_path_wrapper_hands_the_check_to_a_detached_process(env, 
     done = env.run("update", "--check", "--git-only", "--due-only")
     assert done.exit == 0 and not (env.paths.cache / "git-updates.lock").exists()
     assert gitupdates.load_cache(env.paths)["mods"][MOD]["status"] == "ok"
+
+
+# --- a git-installed mod whose id the registry also lists: 1.3.19's behaviour ----------------------------------
+
+
+def _registry_lists(env, forge: Forge, version: str) -> None:
+    """A merged registry cache listing ``example-theme`` at ``version`` (a link record on the scratch forge)."""
+    import hashlib  # noqa: PLC0415
+
+    from floofy_core.gitsource import manifest_sha256  # noqa: PLC0415
+
+    files = []
+    for path in sorted(p for p in forge.work.rglob("*") if p.is_file() and ".git" not in p.parts and p.name != "floofy.json"):
+        data = path.read_bytes()
+        files.append({"path": path.relative_to(forge.work).as_posix(), "sha256": hashlib.sha256(data).hexdigest(), "size": len(data)})
+    commit = _git("rev-parse", "HEAD", cwd=forge.work)
+    entry = {"version": version, "kirocrew": ">=0.7.0 <0.9.0", "editions": ["internal", "external"], "compat": {}, "dependencies": {}, "channel": "stable", "publishedAt": "2026-12-12T00:00:00Z", "link": {"repo": forge.url, "commit": commit, "manifestSha256": manifest_sha256(forge.work)}, "files": files}
+    document = {"schema": 1, "source": "test:forge", "generatedAt": "2026-12-12T00:00:00Z", "mods": [{"id": MOD, "name": "Example theme", "description": "", "authors": ["tests"], "tags": [], "repo": forge.url, "versions": [entry]}]}
+    env.paths.index_cache.write_text(json.dumps({"schema": 1, "merged": True, "generatedAt": "2026-12-12T00:00:00Z", "documents": [{"source": "forge", "key": "forge", "url": "https://forge.example/registry/", "trust": "index", "signature": "verified", "document": document}]}), encoding="utf-8")
+
+
+def test_a_git_mod_whose_id_the_registry_lists_keeps_the_registry_path(env):
+    """Unchanged from 1.3.19: the registry answers for that id; its repository is never asked and no git row is served."""
+    forge = env.forge()
+    _install(env, f"{forge.url}@1.0.0")
+    forge.release("1.0.5")
+    _registry_lists(env, forge, "1.0.5")
+    forge.release("1.2.0")  # a newer tag the git check would offer; the registry path must not see it
+    assert MOD not in _plan(env), "a plain `floofy update --check` skips a non-registry install, as 1.3.19 did"
+    row = _plan(env, "--all")[MOD]
+    assert row["source"] == "registry" and row["inRegistry"] is True and row["candidate"] == "1.0.5" and row["update"] is True
+    assert "git" not in row and "gitCheck" not in row
+    assert MOD not in gitupdates.load_cache(env.paths)["mods"], "no ls-remote for it"
+    cache = __import__("floofy_core.registry", fromlist=["IndexCache"]).IndexCache.load(env.paths)
+    mods = installed_mods(env.paths, include_broken=False)
+    assert gitupdates.registry_rows(env.paths, mods, in_registry=lambda mod_id: cache.find(mod_id) is not None) == {}
+    assert not gitupdates.any_due(env.paths, mods, in_registry=lambda mod_id: cache.find(mod_id) is not None), "the trigger asks no remote for it"
+    done = env.run("update", MOD, "--now")
+    assert done.exit == 0, done.stderr
+    assert env.mod().version == "1.0.5" and read_source(env.mod().dir)["source"] == "registry", "the update came from the registry, as in 1.3.19"

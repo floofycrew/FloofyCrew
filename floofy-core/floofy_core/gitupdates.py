@@ -12,6 +12,10 @@ normal installer (a fresh shallow clone at the new tag, ``floofy validate``,
 the ``files[]`` check, the disclosure, the swap that keeps the old tree until
 the new one is in place).
 
+Only a git-installed mod whose id is **not** in the registry cache is checked
+here; one whose id the registry lists keeps the registry update path it had
+before this module existed.
+
 What is tracked, from the install record ``mods/<id>/.floofy/source.json``:
 
 * **a tag** (``…@1.2.0``, ``…@v1.2.0``, ``…@<mod-id>-1.2.0``): the newest tag
@@ -208,10 +212,12 @@ def track_for(mod: InstalledMod, home: DataHome, *, record: dict[str, Any] | Non
 
     ``status`` is ``git`` (a track, from the record or recovered), ``unknown``
     (no record and no registry entry — reinstall once to enable updates), or
-    ``other`` (installed from the registry, a path, an archive or a URL, or a
-    dev link: not this module's business).
+    ``other`` (installed from the registry, a path, an archive or a URL, a dev
+    link, or any mod whose id the registry cache lists: not this module's
+    business). A git-installed mod whose id is also in the registry keeps the
+    registry update path it had before git updates existed.
     """
-    if mod.is_link:
+    if mod.is_link or in_registry:
         return None, "other"
     source = read_source(mod.dir) if record is None else record
     kind = source.get("source")
@@ -728,8 +734,8 @@ def registry_rows(home: DataHome, mods: Iterable[InstalledMod], *, in_registry: 
     cached = document.get("mods") or {}
     rows: dict[str, dict[str, Any]] = {}
     for mod in mods:
-        if mod.is_link:
-            continue
+        if mod.is_link or (in_registry is not None and in_registry(mod.id)):
+            continue  # a registry-listed id: the registry rows cover it, as they always did
         record = read_source(mod.dir)
         entry = cached.get(mod.id) if isinstance(cached.get(mod.id), dict) else None
         kind = record.get("source")
@@ -747,8 +753,6 @@ def registry_rows(home: DataHome, mods: Iterable[InstalledMod], *, in_registry: 
                 continue
         else:
             continue  # never checked and nothing on record: the first check decides
-        if in_registry is not None and status == "unknown" and in_registry(mod.id):
-            continue
         if status == "unknown":
             rows[mod.id] = {"installed": mod.version, "candidate": None, "update": False, "verdict": None, "inRegistry": False, "why": "source unknown — reinstall once to enable updates", "source": "unknown", "sourceUnknown": True, "key": mod.id, "changelog": None, "repo": None, "gitCheck": {"status": "unknown"}}
             continue
