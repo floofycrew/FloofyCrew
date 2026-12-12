@@ -80,6 +80,11 @@ if changed:
 PY
     echo "uninstalled $3"
     ;;
+  "app update")
+    # a host from before `kirocrew app update` existed: argparse refuses the subcommand
+    echo "kirocrew app: error: argument command: invalid choice: 'update'" >&2
+    exit 2
+    ;;
   *)
     echo "fake kirocrew: $*"
     ;;
@@ -220,6 +225,43 @@ def test_reinstall_restores_the_grant_the_host_drops_on_uninstall(fake_host):
     third = fake_host.run("init", "--reinstall-loader", "--no-grant", "--no-trigger")
     assert third.exit == 0 and "grantRestored" not in third.json["loaderApp"]
     assert json.loads((fake_host.home_dir / "config.json").read_text(encoding="utf-8"))["agent"]["apps_trusted"] == []
+
+
+def test_reinstall_updates_in_place_where_the_host_refuses_a_cli_uninstall(fake_host):
+    """KiroCrew 0.15 refuses `kirocrew app uninstall floofycrew` from the CLI while the app is granted ("Press
+    Uninstall on the app's page in the dashboard instead"), so the uninstall + install of `--reinstall-loader` and of
+    the self-update Loader step never landed there. `kirocrew app update --source` (the page's Update button) does:
+    it is tried first, and the reinstall is only the fallback."""
+    first = fake_host.run("--yes", "init", "--i-accept-the-risk", "--no-trigger")
+    assert first.exit == 0, first.stderr + first.stdout
+    script = fake_host.kirocrew.read_text(encoding="utf-8")
+    script = script.replace('''  "app update")
+    # a host from before `kirocrew app update` existed: argparse refuses the subcommand
+    echo "kirocrew app: error: argument command: invalid choice: 'update'" >&2
+    exit 2
+    ;;''', '''  "app update")
+    cp -r "$5"/. "$KIROCREW_HOME/apps/$3/"
+    echo "updated $3"
+    ;;''').replace('''  "app uninstall")
+    rm -rf''', '''  "app uninstall")
+    echo "uninstalling it as it stands would let any future app installed under this name run code without asking. Press Uninstall on the app's page in the dashboard instead." >&2
+    exit 1
+    rm -rf''')
+    fake_host.kirocrew.write_text(script, encoding="utf-8")
+    marker = fake_host.home_dir / "apps" / "floofycrew" / "floofy_core" / "__init__.py"
+    marker.write_text("# the old copy\n", encoding="utf-8")
+    again = fake_host.run("init", "--reinstall-loader", "--no-grant", "--no-trigger")
+    assert again.exit == 0, again.stderr + again.stdout
+    calls = fake_host.called()
+    assert any(c.startswith("app update floofycrew --source ") for c in calls) and "app uninstall floofycrew" not in calls
+    assert "loader app: updated in place" in again.stdout and again.json["loaderApp"]["install"]["returncode"] == 0
+    assert "the old copy" not in marker.read_text(encoding="utf-8"), "the new files landed"
+    assert json.loads((fake_host.home_dir / "config.json").read_text(encoding="utf-8"))["agent"]["apps_trusted"] == ["floofycrew"], "an update never drops the grant"
+    # an exit 0 that did not take the files is no update: the reinstall fallback runs (and is refused here)
+    fake_host.kirocrew.write_text(script.replace('cp -r "$5"/. "$KIROCREW_HOME/apps/$3/"', ":"), encoding="utf-8")
+    marker.write_text("# the old copy\n", encoding="utf-8")
+    third = fake_host.run("init", "--reinstall-loader", "--no-grant", "--no-trigger")
+    assert "in-place update not available" in third.stdout and "app uninstall floofycrew" in fake_host.called()
 
 
 def test_init_declined_grant_leaves_the_loader_disabled_with_a_warning(fake_host):

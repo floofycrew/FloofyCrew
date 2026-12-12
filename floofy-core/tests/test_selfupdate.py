@@ -674,7 +674,7 @@ def test_self_update_swaps_a_scratch_target_stages_and_installs_the_loader_app_a
     install_fake_loader_app(cli.host_home)  # the Loader app is "installed": the update goes through the host App Kit
     launcher = tmp_path / "bin" / "kirocrew"
     launcher.parent.mkdir()
-    launcher.write_text("#!/bin/sh\necho \"$@\" >> \"$FAKE_KIROCREW_LOG\"\ncase \"$1 $2\" in\n  \"app install\") mkdir -p \"$KIROCREW_HOME/apps/floofycrew\"; cp -r \"$3\"/. \"$KIROCREW_HOME/apps/floofycrew/\"; printf '{\"name\": \"floofycrew\", \"version\": \"%s\", \"enabled\": true}\\n' \"$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]+\"/app.json\"))[\"version\"])' \"$3\")\" > \"$KIROCREW_HOME/apps/floofycrew/installed.json\" ;;\n  \"app uninstall\") rm -rf \"$KIROCREW_HOME/apps/floofycrew\" ;;\n  *) : ;;\nesac\n", encoding="utf-8")
+    launcher.write_text("#!/bin/sh\necho \"$@\" >> \"$FAKE_KIROCREW_LOG\"\ncase \"$1 $2\" in\n  \"app update\") exit 2 ;;\n  \"app install\") mkdir -p \"$KIROCREW_HOME/apps/floofycrew\"; cp -r \"$3\"/. \"$KIROCREW_HOME/apps/floofycrew/\"; printf '{\"name\": \"floofycrew\", \"version\": \"%s\", \"enabled\": true}\\n' \"$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]+\"/app.json\"))[\"version\"])' \"$3\")\" > \"$KIROCREW_HOME/apps/floofycrew/installed.json\" ;;\n  \"app uninstall\") rm -rf \"$KIROCREW_HOME/apps/floofycrew\" ;;\n  *) : ;;\nesac\n", encoding="utf-8")
     launcher.chmod(0o755)
     monkeypatch.setenv("FAKE_KIROCREW_LOG", str(tmp_path / "kirocrew.log"))
     with FakeReleaseServer(release) as server:
@@ -720,7 +720,7 @@ def test_the_swapped_in_release_runs_the_loader_app_step_itself(cli, tmp_path: P
     install_fake_loader_app(cli.host_home)
     launcher = tmp_path / "bin" / "kirocrew"
     launcher.parent.mkdir()
-    launcher.write_text("#!/bin/sh\necho \"$@\" >> \"$FAKE_KIROCREW_LOG\"\ncase \"$1 $2\" in\n  \"app install\") mkdir -p \"$KIROCREW_HOME/apps/floofycrew\"; cp -r \"$3\"/. \"$KIROCREW_HOME/apps/floofycrew/\"; printf '{\"name\": \"floofycrew\", \"version\": \"%s\", \"enabled\": true}\\n' \"$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]+\"/app.json\"))[\"version\"])' \"$3\")\" > \"$KIROCREW_HOME/apps/floofycrew/installed.json\" ;;\n  \"app uninstall\") rm -rf \"$KIROCREW_HOME/apps/floofycrew\" ;;\n  *) : ;;\nesac\n", encoding="utf-8")
+    launcher.write_text("#!/bin/sh\necho \"$@\" >> \"$FAKE_KIROCREW_LOG\"\ncase \"$1 $2\" in\n  \"app update\") exit 2 ;;\n  \"app install\") mkdir -p \"$KIROCREW_HOME/apps/floofycrew\"; cp -r \"$3\"/. \"$KIROCREW_HOME/apps/floofycrew/\"; printf '{\"name\": \"floofycrew\", \"version\": \"%s\", \"enabled\": true}\\n' \"$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]+\"/app.json\"))[\"version\"])' \"$3\")\" > \"$KIROCREW_HOME/apps/floofycrew/installed.json\" ;;\n  \"app uninstall\") rm -rf \"$KIROCREW_HOME/apps/floofycrew\" ;;\n  *) : ;;\nesac\n", encoding="utf-8")
     launcher.chmod(0o755)
     monkeypatch.setenv("FAKE_KIROCREW_LOG", str(tmp_path / "kirocrew.log"))
     with FakeReleaseServer(release) as server:
@@ -763,7 +763,7 @@ def test_apply_installs_a_staged_loader_app_only_when_no_gateway_runs(cli, tmp_p
     install_fake_loader_app(cli.host_home)
     launcher = tmp_path / "bin" / "kirocrew"
     launcher.parent.mkdir()
-    launcher.write_text("#!/bin/sh\ncase \"$1 $2\" in\n  \"app install\") mkdir -p \"$KIROCREW_HOME/apps/floofycrew\"; cp -r \"$3\"/. \"$KIROCREW_HOME/apps/floofycrew/\"; printf '{\"name\": \"floofycrew\", \"version\": \"staged\", \"enabled\": true}\\n' > \"$KIROCREW_HOME/apps/floofycrew/installed.json\" ;;\n  \"app uninstall\") rm -rf \"$KIROCREW_HOME/apps/floofycrew\" ;;\nesac\n", encoding="utf-8")
+    launcher.write_text("#!/bin/sh\ncase \"$1 $2\" in\n  \"app update\") exit 2 ;;\n  \"app install\") mkdir -p \"$KIROCREW_HOME/apps/floofycrew\"; cp -r \"$3\"/. \"$KIROCREW_HOME/apps/floofycrew/\"; printf '{\"name\": \"floofycrew\", \"version\": \"staged\", \"enabled\": true}\\n' > \"$KIROCREW_HOME/apps/floofycrew/installed.json\" ;;\n  \"app uninstall\") rm -rf \"$KIROCREW_HOME/apps/floofycrew\" ;;\nesac\n", encoding="utf-8")
     launcher.chmod(0o755)
     plan = StagePlan(tmp_path / "unused.pyz", cli.paths.pending)
     archive = plan.stage_dir / release.loader_name
@@ -815,7 +815,7 @@ def test_self_update_now_installs_a_stage_left_by_an_earlier_run_when_the_zipapp
     install_fake_loader_app(cli.host_home)
     launcher = tmp_path / "bin" / "kirocrew"
     launcher.parent.mkdir()
-    launcher.write_text("#!/bin/sh\ncase \"$1 $2\" in\n  \"app install\") mkdir -p \"$KIROCREW_HOME/apps/floofycrew\"; cp -r \"$3\"/. \"$KIROCREW_HOME/apps/floofycrew/\"; printf '{\"name\": \"floofycrew\", \"version\": \"staged\", \"enabled\": true}\\n' > \"$KIROCREW_HOME/apps/floofycrew/installed.json\" ;;\n  \"app uninstall\") rm -rf \"$KIROCREW_HOME/apps/floofycrew\" ;;\nesac\n", encoding="utf-8")
+    launcher.write_text("#!/bin/sh\ncase \"$1 $2\" in\n  \"app update\") exit 2 ;;\n  \"app install\") mkdir -p \"$KIROCREW_HOME/apps/floofycrew\"; cp -r \"$3\"/. \"$KIROCREW_HOME/apps/floofycrew/\"; printf '{\"name\": \"floofycrew\", \"version\": \"staged\", \"enabled\": true}\\n' > \"$KIROCREW_HOME/apps/floofycrew/installed.json\" ;;\n  \"app uninstall\") rm -rf \"$KIROCREW_HOME/apps/floofycrew\" ;;\nesac\n", encoding="utf-8")
     launcher.chmod(0o755)
     plan = StagePlan(tmp_path / "unused.pyz", cli.paths.pending)
     archive = plan.stage_dir / release.loader_name
@@ -857,7 +857,7 @@ def test_a_refused_enable_after_the_stage_install_is_reported_as_disabled_not_up
     install_fake_loader_app(cli.host_home)
     launcher = tmp_path / "bin" / "kirocrew"
     launcher.parent.mkdir()
-    launcher.write_text("#!/bin/sh\ncase \"$1 $2\" in\n  \"app install\") mkdir -p \"$KIROCREW_HOME/apps/floofycrew\"; cp -r \"$3\"/. \"$KIROCREW_HOME/apps/floofycrew/\"; printf '{\"name\": \"floofycrew\", \"version\": \"staged\", \"enabled\": false}\\n' > \"$KIROCREW_HOME/apps/floofycrew/installed.json\" ;;\n  \"app enable\") echo 'blocked by execution policy: third-party app execution is disabled' >&2; exit 1 ;;\n  \"app uninstall\") rm -rf \"$KIROCREW_HOME/apps/floofycrew\" ;;\nesac\n", encoding="utf-8")
+    launcher.write_text("#!/bin/sh\ncase \"$1 $2\" in\n  \"app update\") exit 2 ;;\n  \"app install\") mkdir -p \"$KIROCREW_HOME/apps/floofycrew\"; cp -r \"$3\"/. \"$KIROCREW_HOME/apps/floofycrew/\"; printf '{\"name\": \"floofycrew\", \"version\": \"staged\", \"enabled\": false}\\n' > \"$KIROCREW_HOME/apps/floofycrew/installed.json\" ;;\n  \"app enable\") echo 'blocked by execution policy: third-party app execution is disabled' >&2; exit 1 ;;\n  \"app uninstall\") rm -rf \"$KIROCREW_HOME/apps/floofycrew\" ;;\nesac\n", encoding="utf-8")
     launcher.chmod(0o755)
     plan = StagePlan(tmp_path / "unused.pyz", cli.paths.pending)
     archive = plan.stage_dir / release.loader_name
@@ -903,7 +903,7 @@ def test_self_update_now_fails_when_the_loader_app_step_does_not_complete(cli, t
     # a failing host CLI is reported in its own words, and without --now the same state is not a failure
     launcher = tmp_path / "bin" / "kirocrew"
     launcher.parent.mkdir()
-    launcher.write_text("#!/bin/sh\ncase \"$1 $2\" in\n  \"app install\") echo 'app floofycrew is running; stop the gateway first' >&2; exit 2 ;;\n  *) : ;;\nesac\n", encoding="utf-8")
+    launcher.write_text("#!/bin/sh\ncase \"$1 $2\" in\n  \"app update\") exit 2 ;;\n  \"app install\") echo 'app floofycrew is running; stop the gateway first' >&2; exit 2 ;;\n  *) : ;;\nesac\n", encoding="utf-8")
     launcher.chmod(0o755)
     with FakeReleaseServer(FakeRelease(FRAMEWORK_VERSION)) as server:  # the zipapp is current now; only the stage is left
         cli.feed(server)
