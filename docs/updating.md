@@ -135,8 +135,10 @@ and gives the stage a snapshot of the regular files, which the Loader moves over
 ### Mods installed from a git reference
 
 A mod installed with `floofy install ssh://…[@<tag>]` or
-`https://….git[@<tag>]` is in no registry, so its updates come from its
-repository. FloofyCrew asks the repository with **`git ls-remote` only** — no
+`https://….git[@<tag>]` whose id no registry lists gets its updates from its
+repository. (When a registry does list that id, the mod keeps the registry
+update path it always had: `floofy update <id>` / `--all` and the App offer the
+registry's version.) FloofyCrew asks the repository with **`git ls-remote` only** — no
 clone for the check, your own git credentials (ssh agent, `GIT_SSH_COMMAND`,
 the ssh certificate your forge issues, a credential helper), never a prompt —
 and finds:

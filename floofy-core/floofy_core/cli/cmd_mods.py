@@ -605,6 +605,11 @@ def update(ctx: CliContext, args: argparse.Namespace) -> int:
     if args.to_version and len(wanted) != 1:
         raise CliError("--to installs one exact version: name exactly one mod id")
     cache = IndexCache.load(ctx.home)
+    if not args.git_only and not cache.mods:
+        # Requirement 8.12 on demand: a host that never recorded the edition's default source (installed before the default
+        # existed, or whose trigger never ran) would answer "the registry cache is empty" forever; record and fetch it first
+        if _heal_default_registry(ctx, why="floofy update"):
+            cache = IndexCache.load(ctx.home)
     installed = [mod for mod in ctx.mods(include_broken=False) if not wanted or mod.id in wanted]
     git_mods: list[Any] = []
     registry_mods: list[tuple[Any, dict[str, Any]]] = []
@@ -617,11 +622,6 @@ def update(ctx: CliContext, args: argparse.Namespace) -> int:
         elif not args.git_only and (wanted or args.all or source.get("source") == "registry"):
             registry_mods.append((mod, source))
     plan: list[dict[str, Any]] = []
-    if not args.git_only and not cache.mods:
-        # Requirement 8.12 on demand: a host that never recorded the edition's default source (installed before the default
-        # existed, or whose trigger never ran) would answer "the registry cache is empty" forever; record and fetch it first
-        if _heal_default_registry(ctx, why="floofy update"):
-            cache = IndexCache.load(ctx.home)
     if not args.git_only and not cache.mods:
         if not git_mods:
             raise CliError("the registry cache is empty: " + ("; ".join(cache.notes) if cache.notes else "nothing to update from") + " (floofy registry refresh)")
