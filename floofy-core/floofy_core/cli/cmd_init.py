@@ -144,6 +144,23 @@ def _loader_app_step(ctx: CliContext, args: argparse.Namespace) -> dict[str, Any
                 return outcome
             granted_before = LOADER_APP_NAME in ctx.governance().apps_trusted
             if meta["installed"]:
+                # The host's in-place update first (`kirocrew app update --source`, what the app page's Update button
+                # does): KiroCrew 0.15 refuses `kirocrew app uninstall floofycrew` from the CLI while the app is
+                # granted in agent.apps_trusted ("Press Uninstall on the app's page in the dashboard instead"), so the
+                # uninstall + install below left a self-update's Loader app staged forever on those hosts. The update
+                # needs a running gateway and a host that has the subcommand; anything else falls through to the
+                # reinstall, which is what older hosts and a stopped gateway take.
+                updated = run_host_cli(launcher, ["app", "update", LOADER_APP_NAME, "--source", str(build)], host_home=ctx.host_home, extra_env=ctx.host_cli_env())
+                outcome["update"] = updated.to_dict()
+                landed = updated.ok and _app_tree_matches(build, installed_meta(ctx.host_home).get("appDir"))
+                if landed:
+                    outcome["install"] = updated.to_dict()
+                    ctx.say(f"loader app: updated in place from {how}")
+                    ctx.audit.record("loader-app-install", result="ok", files=[str(build)], detail=f"{how} (kirocrew app update)")
+                    outcome.update(_grant_and_enable(ctx, args, launcher))
+                    outcome["after"] = installed_meta(ctx.host_home)
+                    return outcome
+                ctx.say(f"loader app: in-place update not available ({updated.output[-160:].strip() or 'exit ' + str(updated.returncode)}); reinstalling")
                 removed = run_host_cli(launcher, ["app", "uninstall", LOADER_APP_NAME], host_home=ctx.host_home, extra_env=ctx.host_cli_env())
                 outcome["uninstall"] = removed.to_dict()
                 ctx.say(f"loader app: uninstalled the previous copy ({'ok' if removed.ok else removed.output[-200:]})")
@@ -173,6 +190,23 @@ def _loader_app_step(ctx: CliContext, args: argparse.Namespace) -> dict[str, Any
     outcome.update(_grant_and_enable(ctx, args, launcher))
     outcome["after"] = installed_meta(ctx.host_home)
     return outcome
+
+
+def _app_tree_matches(build: Path, app_dir: Any) -> bool:
+    """Whether every file of ``build`` is in ``app_dir`` byte for byte (an exit 0 that did not take the new files is no update)."""
+    if not app_dir:
+        return False
+    target = Path(str(app_dir))
+    try:
+        for path in Path(build).rglob("*"):
+            if path.is_dir() or "__pycache__" in path.parts:
+                continue
+            twin = target / path.relative_to(build)
+            if not twin.is_file() or twin.read_bytes() != path.read_bytes():
+                return False
+    except OSError:
+        return False
+    return True
 
 
 def _grant_and_enable(ctx: CliContext, args: argparse.Namespace, launcher: Path | None) -> dict[str, Any]:
