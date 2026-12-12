@@ -124,7 +124,7 @@ def test_no_sources_and_the_switch_and_offline_all_skip(home: DataHome, monkeypa
     disabled = freshness.run(FakeCtx(home, settings={"updates.check": False}))
     assert disabled["selfUpdate"].startswith("disabled") and disabled["registry"].startswith("disabled")
     offline = freshness.run(FakeCtx(home, offline=True))
-    assert offline == {"selfUpdate": "offline", "registry": "offline", "defaultSource": "none", "quarantine": "empty"}
+    assert offline == {"selfUpdate": "offline", "registry": "offline", "defaultSource": "none", "git": "offline", "quarantine": "empty"}
     assert len(checks) == 1 and not refreshes, "neither switch-off nor offline touched the network paths"
 
 

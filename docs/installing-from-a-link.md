@@ -67,8 +67,12 @@ install carries the source, the commit, the tier and how the line was accepted.
 
 After that the install is the normal one: staged into `pending/` while a gateway
 runs (or applied with `--now`), enabled (`--disabled` lands it switched off), the
-seam handlers run. `floofy update` does not move an unlisted mod — re-run
-`floofy install` when you want the repository's newer state.
+seam handlers run. Updates then come from the repository itself: FloofyCrew
+asks it with `git ls-remote` for a newer tag (or the new head of the branch you
+installed from) and the App shows the update like a registry one — see
+[updating.md](updating.md#mods-installed-from-a-git-reference). The update
+re-installs from a fresh clone; the unlisted-source line you typed for this
+repository is carried to it, the code-part yes is asked again.
 
 ## Installing from the registry
 

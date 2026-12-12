@@ -17,7 +17,7 @@ the SPA file route is declared once per depth (1–4 segments below the mod id).
 | POST | ``/mods/{id}/fault`` | body ``{message, stack, source: "spa"}``: the SPA host reports a failed module; the mod is disabled with ``Error`` |
 | GET | ``/spa/{id}/{file...}`` | an enabled mod's ``spa`` part files from ``<data home>/spa/<id>/`` (``Cache-Control: no-cache``, typed by extension, path-escape safe) |
 | POST | ``/cli`` | body ``{"argv": [...]}``: run one **read-only** ``floofy`` command in-process (``status``, ``doctor``, ``search``, ``info``, ``list``, ``audit``, ``which``) |
-| GET | ``/registry`` | the registry cache summary, every source's trust settings and last-refresh verdict, the matrix row for this host, the update available for each installed mod (graded like the CLI: ``best_version`` against the matrix, for the payload the launcher boots next — ``host`` says when that is not the one running) and each installed mod's source tier (``tiers``, Requirement 8.11) |
+| GET | ``/registry`` | the registry cache summary, every source's trust settings and last-refresh verdict, the matrix row for this host, the update available for each installed mod (graded like the CLI: ``best_version`` against the matrix, for the payload the launcher boots next — ``host`` says when that is not the one running; a mod installed from a git reference gets the cached ``git ls-remote`` answer instead, ``source: "git"`` with ``gitCheck``) and each installed mod's source tier (``tiers``, Requirement 8.11) |
 | GET | ``/banner`` | the FloofyCrew banner cells (``floofy_core/cli/banner.json``) for the App's About card (Requirement 15.5 mirrored) |
 | GET | ``/ui/mods/{id}/{file...}`` | an **active** mod's ``ui`` part files (Requirement 16.4), read from the installed mod directory, only files the manifest lists (``text/javascript`` for the entry, ``no-cache``, path-escape safe); what the App ``import()``s same-origin |
 | GET | ``/mods/{id}/icon`` | the manifest's ``icon`` (``.svg``/``.png``, ``files[]``-listed) of any installed mod, active or not — the face in the App's mod rows |
@@ -224,7 +224,16 @@ def registry_response(runtime: Any) -> Responder:
     row = compat.row_for(facts.edition, facts.channel, host_version)
     updates: dict[str, Any] = {}
     tiers: dict[str, str] = {}
-    for mod in installed_mods(paths, include_broken=False):
+    mods = installed_mods(paths, include_broken=False)
+    # mods installed from a git reference: their update comes from the cached `git ls-remote` check
+    # (floofy_core.gitupdates; the trigger and `floofy update --check` ask the remotes — the Loader never does)
+    try:
+        from floofy_core.gitupdates import registry_rows as git_rows  # noqa: PLC0415
+
+        from_git = git_rows(paths, mods, in_registry=lambda mod_id: cache.find(mod_id) is not None)
+    except Exception:  # noqa: BLE001 - an unreadable git cache never breaks the registry page
+        from_git = {}
+    for mod in mods:
         source = read_source(mod.dir)
         key = source.get("registryKey") or mod.id
         best = cache.best_version(str(key), base_version=base_version, edition=facts.edition, host_version=host_version, channel=facts.channel, compat=compat)
@@ -249,6 +258,8 @@ def registry_response(runtime: Any) -> Responder:
             "repo": best.entry.repo if best.entry is not None else None,
             "key": str(key),
         }
+        if mod.id in from_git:
+            updates[mod.id] = {**from_git[mod.id], "tier": tiers[mod.id], "installedVerdict": updates[mod.id]["installedVerdict"]}
     sources: list[dict[str, Any]] = []
     try:
         store = SourceStore.load(paths)

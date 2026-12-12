@@ -34,7 +34,11 @@ fetched (your first explicit `floofy registry refresh` opts in), and
 `floofy config set updates.check false` switches both off together with the
 release check. The App's banner ("FloofyCrew X is available…") and its mod
 update rows read those caches, so they stay current even if you never open a
-terminal.
+terminal. Mods installed from a git reference are checked the same way, with
+`git ls-remote` against their repository at most every six hours
+([below](#mods-installed-from-a-git-reference)); on the PATH wrapper, the run
+right before a gateway starts, that check is started as a detached background
+process so the gateway never waits for a remote.
 
 ## What happens when a new host version is detected
 
@@ -127,6 +131,54 @@ state inside, every listing skips it, and the next install of the mod finishes
 the update from it. A staged install leaves the running mod and its state alone
 and gives the stage a snapshot of the regular files, which the Loader moves over
 `mods/<id>/` at the next boot.
+
+### Mods installed from a git reference
+
+A mod installed with `floofy install ssh://…[@<tag>]` or
+`https://….git[@<tag>]` is in no registry, so its updates come from its
+repository. FloofyCrew asks the repository with **`git ls-remote` only** — no
+clone for the check, your own git credentials (ssh agent, `GIT_SSH_COMMAND`,
+the ssh certificate your forge issues, a credential helper), never a prompt —
+and finds:
+
+| Installed from | Offered |
+|---|---|
+| a tag (`@1.2.0`, `@v1.2.0`, `@<mod-id>-1.2.0`) | the newest tag with the **same prefix** whose rest is a SemVer version above the installed one. A stable install is offered stable tags only; an install that is itself a pre-release (`1.3.0-rc.1`) is offered newer pre-releases too |
+| a branch (`--ref main`) or the default branch (no `@tag`) | the branch head, when its commit differs from the installed one (shown as `main@<12 hex>`) |
+| a commit (`--ref <40 hex>`) | nothing: you pinned it |
+
+The answer is cached in `floofy/cache/git-updates.json` and served to the App
+like a registry update: the `↑ 1.3.0` badge, **Update** / **Update now**, the
+Registry page's *Update all*, the dashboard reminder. `floofy update --check`
+(or the App's *Check for updates*) asks every repository now; the hourly trigger
+asks each one at most every six hours while `updates.check` is on. One
+repository is asked once for all the mods it holds.
+
+The update itself is an install: a fresh shallow clone at the new tag (or
+branch head), held to the commit the check saw (a tag that moved in between is
+refused), the mod id checked, `floofy validate`, the `files[]` hashes, the
+disclosure, the code-part yes, the swap that keeps the old tree until the new
+one is in place, the audit row. The unlisted-source line you typed for that
+repository at the install is carried (`unlistedSource.how: "carried"` in the
+audit row); a different repository is a new install and asks again. To go back,
+`floofy update <id> --to <version>` installs that version's tag (the same works
+for a registry mod, with a registry version).
+
+A repository that does not answer — offline, an expired ssh certificate, a
+renamed repository — is an **update check failed** badge with git's reason, not
+an error: nothing is logged as a fault, the last good answer is kept, and the
+trigger retries after an hour, then two, up to six. Nothing about the check runs
+inside the gateway or delays its start.
+
+**Installs made by an older FloofyCrew.** A git install has always recorded
+its repository and tag in `mods/<id>/.floofy/source.json`, so updating
+FloofyCrew is all such a host needs. A record that lacks the repository
+block is rebuilt, in this order, from its `ref` text, from the newest `install`
+row of `floofy/audit.jsonl` for that mod, or from a git URL in the manifest's
+`links` (the tag is then matched to the installed version on the first check),
+and written back once (`recoveredFrom` names the source). A mod with no record
+and no registry entry shows **source unknown — reinstall once to enable
+updates**; reinstalling it from its git reference records the source.
 
 ## Updating FloofyCrew itself
 
