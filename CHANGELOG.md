@@ -11,6 +11,21 @@ KiroCrew; it never ships a rebuilt host.
 
 ## Unreleased
 
+### Fixed
+- **The hourly re-apply timer no longer dies after two host updates.** On a
+  zipapp install the unit's `ExecStart` named `sys.executable`, the Python
+  bundled with the host payload that was current at `floofy init`. Builder
+  Toolbox keeps only the newest `kirocrew` payloads, so once that payload was
+  deleted every run failed with `203/EXEC`: no unattended re-apply, registry
+  refresh, update check or quarantine heal. The unit now runs the `floofy`
+  launcher `install.sh` wrote, which resolves the interpreter on every run
+  (the old argv stays when no launcher runs this zipapp). Run `floofy init`
+  once to rewrite an existing unit.
+- **`floofy doctor` reports a re-apply trigger that cannot run.** An installed
+  timer whose program is missing, or whose last run failed (systemd `Result`,
+  launchd `last exit code`), is listed under problems instead of "no problems
+  found".
+
 ## 1.3.20 — 2026-12-12
 
 ### Supports

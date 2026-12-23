@@ -22,6 +22,12 @@ state.
 `apply --if-changed` compares discovery with `host-state.json` and returns in a
 few milliseconds when nothing changed; a quiet hour costs one payload scan.
 
+The timer runs the `floofy` launcher that `install.sh` wrote (`~/.local/bin/floofy`),
+which picks the interpreter again on every run, so a host update that deletes
+the bundled Python of an older payload does not break it. `floofy doctor` lists
+an installed timer whose program is missing, or whose last run failed, as a
+problem; `floofy init` rewrites the unit.
+
 The same run also keeps the App's **update reminders** fresh — it is the one
 FloofyCrew command that runs unattended, outside the gateway, with your own
 credentials, so it carries the freshness work the Loader is not allowed to do

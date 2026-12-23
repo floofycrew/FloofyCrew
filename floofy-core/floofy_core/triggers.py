@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import os
 import plistlib
+import re
 import shlex
 import shutil
 import subprocess
@@ -49,6 +50,7 @@ __all__ = [
     "self_command",
     "systemd_units",
     "trigger_managers",
+    "zipapp_launcher",
 ]
 
 SYSTEMD_SERVICE = "floofy-reapply.service"
@@ -67,12 +69,48 @@ def _default_runner(argv: list[str]) -> subprocess.CompletedProcess:
 # --- what the trigger runs ---------------------------------------------------------------------
 
 
+def zipapp_launcher(pyz: Path) -> Path | None:
+    """The install scripts' ``floofy`` launcher for ``pyz``, or ``None``.
+
+    ``install.sh`` (both editions) writes ``<prefix>/bin/floofy``, a shell script
+    that names the zipapp in a ``PYZ="…"`` line and picks the interpreter again
+    on every run. A unit that runs the launcher keeps working when the host's
+    update deletes the bundled Python that ``sys.executable`` named at
+    ``floofy init`` (Toolbox keeps only the newest ``kirocrew`` payloads). Only a
+    launcher whose ``PYZ`` is this very zipapp counts.
+    """
+    target = pyz.resolve()
+    seen: set[Path] = set()
+    for found in (shutil.which("floofy"), pyz.parent.parent.parent / "bin" / "floofy"):
+        if not found or Path(found) in seen:
+            continue
+        path = Path(found)
+        seen.add(path)
+        try:
+            if not (path.is_file() and os.access(path, os.X_OK)) or path.stat().st_size > 64 * 1024:
+                continue
+            text = path.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        for line in text.splitlines():
+            if line.startswith("PYZ="):
+                value = line[len("PYZ="):].strip().strip("\"'")
+                if value and Path(value).resolve() == target:
+                    return path
+    return None
+
+
 def self_command(host_home: Path | None = None) -> list[str]:
-    """The argv that runs this very ``floofy`` (zipapp, console script or ``python -m``), pinned to ``host_home``."""
+    """The argv that runs this very ``floofy`` (zipapp, console script or ``python -m``), pinned to ``host_home``.
+
+    A zipapp runs through its install launcher when there is one (:func:`zipapp_launcher`),
+    so the re-apply unit never pins a host-bundled interpreter that a host update removes.
+    """
     main_file = getattr(sys.modules.get("__main__"), "__file__", None) or ""
     for candidate in [Path(main_file), *Path(main_file).parents] if main_file else []:
         if candidate.suffix == ".pyz" and candidate.is_file():
-            argv = [sys.executable, str(candidate.resolve())]
+            launcher = zipapp_launcher(candidate)
+            argv = [str(launcher)] if launcher else [sys.executable, str(candidate.resolve())]
             break
     else:
         console_script = shutil.which("floofy")
@@ -161,9 +199,11 @@ class TriggerStatus:
     active: bool | None = None  # timer enabled / agent loaded, when knowable
     notes: list[str] = field(default_factory=list)
     platform: str = sys.platform
+    #: Faults ``floofy doctor`` lists as problems: an installed trigger that cannot run, or whose last run failed.
+    problems: list[str] = field(default_factory=list)
 
     def to_dict(self) -> dict[str, Any]:
-        return {"kind": self.kind, "installed": self.installed, "active": self.active, "detail": self.detail, "paths": list(self.paths), "notes": list(self.notes), "platform": self.platform}
+        return {"kind": self.kind, "installed": self.installed, "active": self.active, "detail": self.detail, "paths": list(self.paths), "notes": list(self.notes), "problems": list(self.problems), "platform": self.platform}
 
 
 @dataclass
@@ -227,6 +267,22 @@ class UserTimerTrigger:
         if self.is_darwin:
             return {directory / f"{LAUNCHD_LABEL}.plist": launchd_plist(self.command, environment=self.environment)}
         return {directory / name: text.encode("utf-8") for name, text in systemd_units(self.command, environment=self.environment).items()}
+
+    def installed_program(self) -> str | None:
+        """The executable the INSTALLED unit or agent runs (its first ``ExecStart`` / ``ProgramArguments`` word), or ``None``."""
+        directory = self.directory()
+        try:
+            if self.is_darwin:
+                document = plistlib.loads((directory / f"{LAUNCHD_LABEL}.plist").read_bytes())
+                arguments = document.get("ProgramArguments") if isinstance(document, dict) else None
+                return str(arguments[0]) if isinstance(arguments, list) and arguments else None
+            for line in (directory / SYSTEMD_SERVICE).read_text(encoding="utf-8", errors="replace").splitlines():
+                if line.startswith("ExecStart="):
+                    words = shlex.split(line[len("ExecStart="):])
+                    return words[0].lstrip("@-:+!") if words else None
+        except (OSError, ValueError):  # plistlib.InvalidFileException is a ValueError
+            return None
+        return None
 
     def _run(self, argv: list[str], report: TriggerReport) -> bool:
         report.commands.append(argv)
@@ -295,6 +351,10 @@ class UserTimerTrigger:
         expected = all(p.is_file() and p.read_bytes() == content for p, content in files.items())
         if status.installed and not expected:
             status.notes.append("unit files differ from what this floofy would write (run `floofy init` to refresh)")
+        if status.installed:
+            program = self.installed_program()
+            if program and os.path.isabs(program) and not (os.path.isfile(program) and os.access(program, os.X_OK)):
+                status.problems.append(f"it runs {program}, which is missing or not executable, so every run fails (run `floofy init` to rewrite it)")
         if status.installed and self.activate:
             if self.is_linux:
                 try:
@@ -303,12 +363,24 @@ class UserTimerTrigger:
                     status.detail = (completed.stdout or completed.stderr or "").strip()
                 except (OSError, subprocess.SubprocessError) as exc:
                     status.notes.append(f"systemctl unavailable: {exc}")
+                try:
+                    shown = self.runner(["systemctl", "--user", "show", SYSTEMD_SERVICE, "-p", "Result", "-p", "ExecMainStatus", "-p", "ExecMainExitTimestamp"])
+                    fields = dict(line.split("=", 1) for line in (shown.stdout or "").splitlines() if "=" in line)
+                    result = fields.get("Result", "").strip()
+                    if shown.returncode == 0 and result and result != "success":
+                        when = fields.get("ExecMainExitTimestamp", "").strip()
+                        status.problems.append(f"its last run failed ({result}, exit status {fields.get('ExecMainStatus', '').strip() or '?'}{', ' + when if when else ''}; `journalctl --user -u {SYSTEMD_SERVICE}` shows why)")
+                except (OSError, subprocess.SubprocessError) as exc:
+                    status.notes.append(f"systemctl unavailable: {exc}")
             else:
                 try:
                     uid = os.getuid() if hasattr(os, "getuid") else 0
                     completed = self.runner(["launchctl", "print", f"gui/{uid}/{LAUNCHD_LABEL}"])
                     status.active = completed.returncode == 0
                     status.detail = "loaded" if status.active else "not loaded"
+                    exited = re.search(r"last exit code = (-?\d+)", completed.stdout or "")
+                    if status.active and exited and int(exited.group(1)) != 0:
+                        status.problems.append(f"its last run exited {exited.group(1)} (`launchctl print gui/{uid}/{LAUNCHD_LABEL}` shows the agent)")
                 except (OSError, subprocess.SubprocessError) as exc:
                     status.notes.append(f"launchctl unavailable: {exc}")
         elif not status.installed:

@@ -165,6 +165,69 @@ def test_self_command_and_loader_startup_status(tmp_path: Path):
     assert status.installed is True and status.active is False and any("disabled" in n for n in status.notes)
 
 
+def _launcher(path: Path, pyz: Path) -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(f'#!/bin/sh\nresolve_python() {{ command -v python3; }}\nPYZ="{pyz}"\nexec "$(resolve_python)" "$PYZ" "$@"\n', encoding="utf-8")
+    path.chmod(0o755)
+    return path
+
+
+def test_self_command_runs_a_zipapp_through_its_install_launcher(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """The unit must not pin ``sys.executable``: a host update deletes a bundled interpreter (the 203/EXEC timer)."""
+    pyz = tmp_path / "prefix" / "lib" / "floofycrew" / "floofy.pyz"
+    pyz.parent.mkdir(parents=True)
+    pyz.write_bytes(b"PK\x05\x06" + b"\0" * 18)
+    monkeypatch.setattr(sys.modules["__main__"], "__file__", str(pyz / "__main__.py"), raising=False)
+    monkeypatch.setattr(shutil, "which", lambda name: None)
+    # no launcher: the old argv, interpreter first
+    assert self_command(tmp_path) == [sys.executable, str(pyz.resolve()), "--home", str(tmp_path)]
+    # install.sh's launcher beside the prefix runs this very zipapp: the unit names it
+    launcher = _launcher(tmp_path / "prefix" / "bin" / "floofy", pyz)
+    assert self_command(tmp_path) == [str(launcher), "--home", str(tmp_path)]
+    # a launcher on PATH counts too, but only for this zipapp
+    other = _launcher(tmp_path / "elsewhere" / "floofy", tmp_path / "other.pyz")
+    monkeypatch.setattr(shutil, "which", lambda name: str(other))
+    assert self_command(tmp_path) == [str(launcher), "--home", str(tmp_path)]
+    on_path = _launcher(tmp_path / "path" / "floofy", pyz)
+    monkeypatch.setattr(shutil, "which", lambda name: str(on_path))
+    assert self_command(tmp_path) == [str(on_path), "--home", str(tmp_path)]
+    on_path.chmod(0o644)
+    assert self_command(tmp_path) == [str(launcher), "--home", str(tmp_path)], "a launcher that cannot run is skipped"
+
+
+def test_user_timer_status_flags_a_missing_program_and_a_failed_last_run(tmp_path: Path):
+    shown = {"stdout": "Result=success\nExecMainStatus=0\nExecMainExitTimestamp=\n"}
+
+    def runner(argv: list[str]) -> subprocess.CompletedProcess:
+        if argv[:3] == ["systemctl", "--user", "show"]:
+            return subprocess.CompletedProcess(argv, 0, shown["stdout"], "")
+        return subprocess.CompletedProcess(argv, 0, "enabled\n", "")
+
+    program = _launcher(tmp_path / "bin" / "floofy", tmp_path / "floofy.pyz")
+    manager = UserTimerTrigger([str(program), "--home", "/h"], platform="linux", unit_dir=tmp_path / "units", runner=runner, activate=False)
+    manager.install()
+    manager.activate = True
+    healthy = manager.status()
+    assert healthy.installed and healthy.problems == [] and healthy.to_dict()["problems"] == []
+    assert manager.installed_program() == str(program)
+    # the run failed: systemd keeps Result until the next start
+    shown["stdout"] = "Result=exit-code\nExecMainStatus=203\nExecMainExitTimestamp=Wed 2026-12-23 13:55:31 UTC\n"
+    failed = manager.status()
+    assert len(failed.problems) == 1 and "last run failed (exit-code, exit status 203, Wed 2026-12-23 13:55:31 UTC" in failed.problems[0]
+    # the program the unit names is gone (Toolbox deleted the payload's Python)
+    program.unlink()
+    gone = manager.status()
+    assert any(f"it runs {program}, which is missing" in p for p in gone.problems) and len(gone.problems) == 2
+    # launchd: the agent's program and its last exit code
+    darwin = UserTimerTrigger(["/nowhere/python3.12", "/opt/floofy.pyz"], platform="darwin", unit_dir=tmp_path / "LaunchAgents", activate=False)
+    darwin.install()
+    darwin.activate = True
+    darwin.runner = lambda argv: subprocess.CompletedProcess(argv, 0, "state = waiting\n\tlast exit code = 78: EX_CONFIG\n", "")
+    problems = darwin.status().problems
+    assert darwin.installed_program() == "/nowhere/python3.12"
+    assert any("/nowhere/python3.12, which is missing" in p for p in problems) and any("last run exited 78" in p for p in problems)
+
+
 def test_init_and_doctor_drive_the_trigger_managers(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     """init installs, doctor reports, deinit removes — through the adapters, into a scratch unit dir, never enabling anything."""
     monkeypatch.setenv("FLOOFY_NO_ADAPTERS", "1")
@@ -190,6 +253,14 @@ def test_init_and_doctor_drive_the_trigger_managers(tmp_path: Path, monkeypatch:
     doctor = run([*argv, "--json", "doctor"], non_interactive=True)
     assert doctor.json["triggers"]["managers"][0]["installed"] is True
     assert not any("no re-apply trigger" in p for p in doctor.json["problems"])
+    assert not any(p.startswith("re-apply trigger [") for p in doctor.json["problems"])
+    # a unit naming an interpreter the host deleted is a problem, not "no problems found"
+    service = tmp_path / "units" / SYSTEMD_SERVICE
+    healthy_unit = service.read_text(encoding="utf-8")
+    service.write_text("\n".join("ExecStart=/gone/0.14.0.6/python3.12 /opt/floofy.pyz --quiet apply --if-changed" if line.startswith("ExecStart=") else line for line in healthy_unit.splitlines()) + "\n", encoding="utf-8")
+    broken = run([*argv, "--json", "doctor"], non_interactive=True)
+    assert any(p.startswith("re-apply trigger [user-timer]: it runs /gone/0.14.0.6/python3.12, which is missing") for p in broken.json["problems"]), broken.json["problems"]
+    service.write_text(healthy_unit, encoding="utf-8")
     gone = run([*argv, "--yes", "deinit", "--keep-loader-app"], non_interactive=True)
     assert gone.exit == 0, gone.stderr
     assert not (tmp_path / "units" / SYSTEMD_TIMER).exists()

@@ -192,6 +192,9 @@ def doctor(ctx: CliContext, args: argparse.Namespace) -> int:
     report["triggers"] = _trigger_report(ctx)
     if not any(t.get("installed") for t in report["triggers"]["managers"]):
         problems.append("no re-apply trigger installed: patches will not survive the next host update (floofy init installs it)")
+    for trigger in report["triggers"]["managers"]:
+        for problem in trigger.get("problems") or []:
+            problems.append(f"re-apply trigger [{trigger.get('kind')}]: {problem}")
 
     report["governance"] = governance_report(ctx)
     report["drift"] = _drift_report(ctx, live=live)
